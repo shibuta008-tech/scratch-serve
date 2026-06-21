@@ -1,0 +1,1666 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<title>SPIN ME Player</title>
+<style>
+  :root {
+    --bg: #111114;
+    --panel: #1c1c22;
+    --fg: #e8e6e0;
+    --dim: #8a8894;
+    --accent: #e0a13c;
+    --danger: #e05c5c;
+    --ok: #5cc97a;
+    --border: #34343e;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; }
+  html { height: 100%; }
+  body {
+    background: var(--bg);
+    color: var(--fg);
+    font-family: -apple-system, "Helvetica Neue", "Hiragino Sans", sans-serif;
+    display: flex; flex-direction: column; align-items: center;
+    padding: max(12px, env(safe-area-inset-top)) 16px max(16px, env(safe-area-inset-bottom));
+    gap: 12px;
+    overflow-x: hidden;
+    user-select: none; -webkit-user-select: none;
+    /* メニューを画面下端より下（=MIDI出力ストリップに隠れる位置）へ押し下げるため、
+       ビューポートより 96px 高くしておく。スクロールで初めてメニューが現れる。 */
+    min-height: calc(100% + 96px);
+  }
+  h1 { font-size: 14px; letter-spacing: 4px; color: var(--dim); font-weight: 600; }
+
+  /* カメラロールから選んだ背景写真（var(--bg) の上・UIの下に敷く） */
+  #bgLayer {
+    position: fixed; inset: 0; z-index: -1;
+    background-size: cover; background-position: center; background-repeat: no-repeat;
+    pointer-events: none;
+  }
+
+  /* レコード盤 */
+  .disc-wrap { position: relative; width: min(68vw, 280px); aspect-ratio: 1; }
+  #disc { width: 100%; height: 100%; will-change: transform; transform-origin: 50% 50%; }
+  #waveform {
+    position: absolute; left: 0; top: 50%;
+    width: 100%; height: 56.25%;
+    display: none; touch-action: none; transform: translateY(-50%);
+    background: #0c0c0e; border-radius: 8px;
+  }
+  .disc-wrap.mode-wave #disc { display: none; }
+  .disc-wrap.mode-wave #waveform { display: block; }
+
+  /* 回転数表示 */
+  .meter { text-align: center; line-height: 1.1; }
+  .meter .rpm { font-size: 52px; font-weight: 700; font-variant-numeric: tabular-nums; color: var(--dim); }
+  .meter .rpm small { font-size: 18px; color: var(--dim); font-weight: 400; }
+  .meter .rate { font-size: 16px; color: var(--accent); font-variant-numeric: tabular-nums; }
+
+  /* プログレスバー */
+  .progress {
+    width: 100%; max-width: 360px; height: 8px; border-radius: 4px;
+    background: #2a2a32; overflow: hidden;
+  }
+  #progressFill { height: 100%; width: 0%; background: var(--accent); border-radius: 4px; }
+  .time-row { width: 100%; max-width: 360px; display: flex; justify-content: space-between;
+    font-size: 11px; color: var(--dim); font-variant-numeric: tabular-nums; }
+
+  /* コントロール */
+  .controls { width: 100%; max-width: 360px; display: flex; flex-direction: column; gap: 10px; }
+  button, .file-btn {
+    font: inherit; color: var(--fg); background: var(--panel);
+    border: 1px solid var(--border); border-radius: 12px;
+    padding: 13px; font-size: 15px; text-align: center; cursor: pointer;
+  }
+  button:active, .file-btn:active { filter: brightness(1.25); }
+  #startBtn {
+    background: var(--accent); color: #18120a; font-weight: 700;
+    font-size: 19px; letter-spacing: 2px; border: none; padding: 16px;
+  }
+  #startBtn.running { background: #2a3a2e; color: var(--ok); letter-spacing: 1px; }
+  .row { display: flex; gap: 10px; }
+  .row > * { flex: 1; }
+  #lockBtn.active { color: #3ad1c8; border-color: #3ad1c8; }
+
+  /* メニュー（LOCK など普段は隠す設定をまとめる） */
+  .flex-spacer { flex: 1 0 auto; }   /* 余白を吸収しメニューを最下部へ */
+  .menu-area { width: 100%; max-width: 360px; display: flex; flex-direction: column; gap: 10px; }
+  #menuBtn { color: var(--dim); }
+  #menuBtn.open { color: var(--fg); }
+  #menuPanel { display: none; flex-direction: column; gap: 10px; }
+  #menuPanel.open { display: flex; }
+
+  /* テーマ（主要色のカラーピッカー） */
+  .theme-row {
+    display: flex; justify-content: space-between; align-items: center; gap: 10px;
+    background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 8px 13px;
+    font-size: 14px; color: var(--fg);
+  }
+  .theme-row span { flex: 1; }
+  .theme-row input[type=color] {
+    width: 48px; height: 28px; padding: 0;
+    background: none; border: 1px solid var(--border); border-radius: 6px; cursor: pointer;
+  }
+  .glow-toggle { display: flex; align-items: center; gap: 4px; font-size: 12px; color: var(--dim); white-space: nowrap; }
+  .glow-toggle input { width: 16px; height: 16px; }
+
+  /* glow：テーマ各色の発光効果（:root に glow-* クラスが付くと有効） */
+  :root.glow-accent #startBtn { box-shadow: 0 0 16px var(--accent); }
+  :root.glow-accent #progressFill { box-shadow: 0 0 10px var(--accent); }
+  :root.glow-accent .meter .rate,
+  :root.glow-accent .base-toggle button.active { text-shadow: 0 0 8px var(--accent); }
+  :root.glow-accent #discMarker { filter: drop-shadow(0 0 5px var(--accent)); }
+
+  :root.glow-fg h1,
+  :root.glow-fg .controls button, :root.glow-fg .file-btn,
+  :root.glow-fg .menu-area button { text-shadow: 0 0 8px var(--fg); }
+
+  :root.glow-dim #status, :root.glow-dim .time-row, :root.glow-dim #fileName,
+  :root.glow-dim #rpmValue, :root.glow-dim .meter .rpm small, :root.glow-dim #menuBtn { text-shadow: 0 0 6px var(--dim); }
+
+  :root.glow-border #startBtn, :root.glow-border .file-btn,
+  :root.glow-border .row > button, :root.glow-border .base-toggle,
+  :root.glow-border .menu-area > button, :root.glow-border .theme-row { box-shadow: 0 0 8px var(--border); }
+
+  :root.glow-panel #simPanel, :root.glow-panel #debugPanel { box-shadow: 0 0 16px var(--panel); }
+
+  /* 背景色の発光は同色シャドウだと見えないため、中央を明るくするグラデで表現 */
+  :root.glow-bg body {
+    background: radial-gradient(circle at 50% 38%,
+      color-mix(in srgb, var(--bg) 78%, #fff 22%), var(--bg) 72%);
+  }
+  #fileName { font-size: 12px; color: var(--dim); text-align: center;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+  /* 33/45 トグル */
+  .base-toggle { display: flex; border: 1px solid var(--border); border-radius: 12px; overflow: hidden; }
+  .row .base-toggle { flex: 1.8; } /* ボタン4つの行でトグルが潰れないよう広めに */
+  .base-toggle button { padding-left: 4px; padding-right: 4px; }
+  .base-toggle button { flex: 1; border: none; border-radius: 0; background: var(--panel); color: var(--dim); }
+  .base-toggle button.active { background: #3a3324; color: var(--accent); font-weight: 700; }
+
+  /* SIMパネル */
+  #simPanel {
+    display: none; flex-direction: column; gap: 8px;
+    background: var(--panel); border: 1px dashed #4a4a56; border-radius: 12px; padding: 12px;
+  }
+  #simPanel.open { display: flex; }
+  #simPanel label { font-size: 12px; color: var(--dim); }
+  #simSlider { width: 100%; }
+  #simValue { font-size: 14px; color: var(--accent); text-align: center; font-variant-numeric: tabular-nums; }
+
+  /* DEBUGパネル */
+  #debugPanel {
+    display: none; flex-direction: column; gap: 2px;
+    background: var(--panel); border: 1px dashed #4a4a56; border-radius: 12px; padding: 10px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 10.5px; color: var(--dim); font-variant-numeric: tabular-nums;
+    word-break: break-all; line-height: 1.5;
+  }
+  #debugPanel.open { display: flex; }
+
+  /* ステータス・警告 */
+  #warn { display: none; color: var(--danger); font-size: 13px; text-align: center; }
+  #warn.show { display: block; }
+  #error { display: none; color: var(--danger); font-size: 13px; text-align: center;
+    background: #2a1a1a; border-radius: 8px; padding: 8px; width: 100%; max-width: 360px; }
+  #error.show { display: block; }
+  #status { font-size: 11px; color: var(--dim); text-align: center; }
+</style>
+</head>
+<body>
+  <div id="bgLayer"></div>
+  <h1>SPIN ME <span style="opacity:.5">v7</span></h1>
+
+  <div class="disc-wrap">
+    <!-- レコード盤（実測角速度でJSが回す） -->
+    <svg id="disc" viewBox="0 0 200 200" xmlns="http://www.w3.org/2000/svg">
+      <circle cx="100" cy="100" r="98" fill="#0c0c0e"/>
+      <circle cx="100" cy="100" r="92" fill="none" stroke="#222226" stroke-width="1"/>
+      <circle cx="100" cy="100" r="84" fill="none" stroke="#1d1d21" stroke-width="1"/>
+      <circle cx="100" cy="100" r="76" fill="none" stroke="#222226" stroke-width="1"/>
+      <circle cx="100" cy="100" r="68" fill="none" stroke="#1d1d21" stroke-width="1"/>
+      <circle cx="100" cy="100" r="60" fill="none" stroke="#222226" stroke-width="1"/>
+      <circle cx="100" cy="100" r="52" fill="none" stroke="#1d1d21" stroke-width="1"/>
+      <circle cx="100" cy="100" r="34" fill="#b3442e"/>
+      <circle cx="100" cy="100" r="34" fill="none" stroke="#7e2e1e" stroke-width="1"/>
+      <text x="100" y="86" text-anchor="middle" fill="#f2e3c8" font-size="9" font-family="sans-serif" letter-spacing="2">3wu!ds</text>
+      <text x="100" y="122" text-anchor="middle" fill="#f2e3c8" font-size="7" font-family="sans-serif">SIDE A</text>
+      <circle cx="100" cy="100" r="3.5" fill="#0c0c0e"/>
+      <!-- 回転が視認できるマーカー -->
+      <circle id="discMarker" cx="100" cy="14" r="3" style="fill:var(--accent)"/>
+    </svg>
+    <canvas id="waveform"></canvas>
+  </div>
+
+  <div class="meter">
+    <div class="rpm"><span id="rpmValue">0.0</span> <small>RPM</small></div>
+  </div>
+
+  <div class="progress"><div id="progressFill"></div></div>
+  <div class="time-row"><span id="timeCur">0:00</span><span id="timeTotal">0:00</span></div>
+
+  <div id="error"></div>
+  <div id="warn">端末が水平ではありません（±30°超）</div>
+
+  <div class="controls">
+    <button id="startBtn">START</button>
+    <label class="file-btn"><span id="fileBtnLabel">音声ファイルを選択</span>
+      <!-- 拡張子のみ指定（audio/* を入れるとiOSが写真/カメラのメニューを出すため除外）。
+           これでiOSは「ファイルを選択」(Files)を直接開く -->
+      <input id="fileInput" type="file" accept=".mp3,.m4a,.wav,.aac,.aiff,.aif,.caf,.flac,.opus,.ogg" hidden>
+    </label>
+    <div id="fileName"></div>
+    <div class="row">
+      <div class="base-toggle">
+        <button id="base33" class="active">33⅓</button>
+        <button id="base45">45</button>
+      </div>
+      <button id="cueBtn">CUE</button>
+      <button id="dirBtn">回転 ↻</button>
+      <button id="displayBtn">波形</button>
+    </div>
+    <div id="debugPanel">
+      <div id="dbgRR">rr α/β/γ: —</div>
+      <div id="dbgAcc">g x/y/z: —</div>
+      <div id="dbgMisc">ema: — / int: — / ev/s: —</div>
+    </div>
+    <div id="simPanel">
+      <label id="simLabel">シミュレーション回転数（パネルを開いている間はセンサーの代わりにこの値を使用）</label>
+      <input id="simSlider" type="range" min="-100" max="100" step="0.5" value="0">
+      <div id="simValue">0.0 RPM</div>
+      <button id="simZero">0 に戻す</button>
+    </div>
+    <div id="status">待機中 — START をタップしてください</div>
+  </div>
+
+  <!-- 余白を埋めてメニューを画面下端の下（MIDI出力ストリップに隠れる位置）へ -->
+  <div class="flex-spacer"></div>
+  <div class="menu-area">
+    <button id="menuBtn" type="button">メニュー ▾</button>
+    <div id="menuPanel">
+      <button id="lockBtn" class="active">LOCK（ピッチ固定）</button>
+      <button id="languageBtn" type="button">言語 / Language</button>
+      <button id="bgBtn" type="button">背景写真を選択（カメラロール）</button>
+      <!-- image/* を指定するとiOSが写真ライブラリ（カメラロール）を開く -->
+      <input id="bgInput" type="file" accept="image/*" hidden>
+      <button id="bgClearBtn" type="button" hidden>背景写真を消す</button>
+      <!-- テーマ：主要色のカラーピッカー（背景色＝写真なし時の単色背景）。glowで発光効果 -->
+      <div class="theme-row"><span id="themeAccentLabel">アクセント</span><label class="glow-toggle"><input type="checkbox" class="glow-chk" data-tok="accent"><span class="glowLabel">glow</span></label><input type="color" id="cAccent"></div>
+      <div class="theme-row"><span id="themeBgLabel">背景色（単色）</span><label class="glow-toggle"><input type="checkbox" class="glow-chk" data-tok="bg"><span class="glowLabel">glow</span></label><input type="color" id="cBg"></div>
+      <div class="theme-row"><span id="themePanelLabel">パネル</span><label class="glow-toggle"><input type="checkbox" class="glow-chk" data-tok="panel"><span class="glowLabel">glow</span></label><input type="color" id="cPanel"></div>
+      <div class="theme-row"><span id="themeFgLabel">文字</span><label class="glow-toggle"><input type="checkbox" class="glow-chk" data-tok="fg"><span class="glowLabel">glow</span></label><input type="color" id="cFg"></div>
+      <div class="theme-row"><span id="themeDimLabel">補助文字（グレー）</span><label class="glow-toggle"><input type="checkbox" class="glow-chk" data-tok="dim"><span class="glowLabel">glow</span></label><input type="color" id="cDim"></div>
+      <div class="theme-row"><span id="themeBorderLabel">枠線</span><label class="glow-toggle"><input type="checkbox" class="glow-chk" data-tok="border"><span class="glowLabel">glow</span></label><input type="color" id="cBorder"></div>
+      <button id="themeRandom" type="button">色をランダムに 🎲</button>
+      <button id="themeReset" type="button">色を既定に戻す</button>
+    </div>
+  </div>
+
+<script>
+(() => {
+  'use strict';
+
+  // ---------- 定数 ----------
+  const BASE_DPS = { '33': 200, '45': 270 }; // 基準角速度 [deg/s]（=再生速度1.0x）
+  const EMA_COEF = 0.15;       // rotationRate の指数移動平均係数
+  const DEADZONE_DPS = 1.5;    // これ以下は静止とみなす [deg/s]（スクラッチ反転の微小動作を拾う）
+  // 1€フィルタ（低遅延・低ジッタ。EMAを置換）
+  const OE_MIN_CUTOFF = 1.2;   // Hz: 低速時の平滑（小さいほど滑らか）
+  const OE_BETA = 0.012;       // 速い動きへの追従（大きいほど機敏）
+  const OE_DCUTOFF = 1.0;
+  // ピッチロック（等速回転を固定し、触れた瞬間に解放）
+  const LOCK_WINDOW_MS = 250;  // 標準偏差を見る時間窓
+  const LOCK_STD = 0.012;      // 速度の標準偏差がこれ未満で安定とみなす
+  const LOCK_HOLD_MS = 350;    // 安定がこの時間続いたらロック
+  const RELEASE_DELTA = 0.06;  // ロック値からこれ以上ずれたら即解放
+  const SNAP_RATIOS = [0.5, 1, 1.5, 2];  // 近ければ吸着する標準比
+  const SNAP_TOL = 0.03;
+  const LEVEL_COS = Math.cos(30 * Math.PI / 180); // 水平判定（z軸が重力±30°以内）
+
+  // ---------- DOM ----------
+  const $ = (id) => document.getElementById(id);
+  const startBtn = $('startBtn'), fileInput = $('fileInput'), fileName = $('fileName'), fileBtnLabel = $('fileBtnLabel');
+  const rpmValue = $('rpmValue'), rateValue = $('rateValue'), baseLabel = $('baseLabel');
+  const disc = $('disc'), progressFill = $('progressFill');
+  const timeCur = $('timeCur'), timeTotal = $('timeTotal');
+  const base33 = $('base33'), base45 = $('base45');
+  const simPanel = $('simPanel'), simSlider = $('simSlider');
+  const dirBtn = $('dirBtn'), cueBtn = $('cueBtn');
+  const lockBtn = $('lockBtn');
+  const menuBtn = $('menuBtn'), menuPanel = $('menuPanel');
+  const bgLayer = $('bgLayer'), bgBtn = $('bgBtn'), bgInput = $('bgInput'), bgClearBtn = $('bgClearBtn'), languageBtn = $('languageBtn');
+  const cAccent = $('cAccent'), cBg = $('cBg'), cPanel = $('cPanel'), cFg = $('cFg');
+  const cDim = $('cDim'), cBorder = $('cBorder'), themeReset = $('themeReset'), themeRandom = $('themeRandom');
+  const simValue = $('simValue'), simZero = $('simZero'), simLabel = $('simLabel');
+  const warnEl = $('warn'), errorEl = $('error'), statusEl = $('status');
+  const displayBtn = $('displayBtn'), debugPanel = $('debugPanel');
+  const waveCanvas = $('waveform'), waveCtx = waveCanvas.getContext('2d');
+  const discWrap = document.querySelector('.disc-wrap');
+  const dbgRR = $('dbgRR'), dbgAcc = $('dbgAcc'), dbgMisc = $('dbgMisc');
+  const glowLabels = Array.from(document.querySelectorAll('.glowLabel'));
+
+  // ---------- 言語 ----------
+  const I18N = {
+    ja: {
+      htmlLang: 'ja', chooseAudio: '音声ファイルを選択', levelWarn: '端末が水平ではありません（±30°超）',
+      rotationCw: '回転 ↻', rotationCcw: '回転 ↺', waveform: '波形', disc: '円盤',
+      simLabel: 'シミュレーション回転数（パネルを開いている間はセンサーの代わりにこの値を使用）',
+      simZero: '0 に戻す', idle: '待機中 — START をタップしてください', standby: '待機中（スタンバイ）— START で再開',
+      running: 'RUNNING', engine: 'エンジン', chooseAudioHint: '音声ファイルを選択してください',
+      menuClosed: 'メニュー ▾', menuOpen: 'メニュー ▴', lock: 'LOCK（ピッチ固定）',
+      bgSelect: '背景写真を選択（カメラロール）', bgClear: '背景写真を消す', language: '言語 / Language',
+      themeAccent: 'アクセント', themeBg: '背景色（単色）', themePanel: 'パネル', themeFg: '文字',
+      themeDim: '補助文字（グレー）', themeBorder: '枠線', glow: 'glow',
+      randomColors: '色をランダムに 🎲', resetColors: '色を既定に戻す',
+      loading: '読み込み中…', loadedDefault: '読み込み音源', startFailed: '開始に失敗しました',
+      nativeLoadFailed: '読み込みに失敗しました', decodeFailed: '音声ファイルのデコードに失敗しました',
+      sensorRequestFailed: 'センサー許可を要求できませんでした', sensorDenied: 'モーションセンサーの許可が拒否されました。',
+      sensorUnsupported: 'このブラウザはモーションセンサー非対応です。SIMモードで動作確認できます。',
+      sensorRecovery: '復旧方法: Safariのアドレスバー左の「ぁあ」(または「あぁ」)メニュー →「Webサイトの設定」→「モーションと画面の向き」を「許可」にして、ページを再読み込みしてください。項目がない場合は設定アプリ → Safari →「モーションと画面の向きのアクセス」をオンに。なおSIMボタンからセンサーなしでも試せます。',
+      telemetrySending: 'テレメトリ送信中', telemetryConnectFailed: 'テレメトリ接続に失敗', telemetryInvalid: 'テレメトリURLが不正'
+    },
+    en: {
+      htmlLang: 'en', chooseAudio: 'Choose audio file', levelWarn: 'Device is not level (over ±30°)',
+      rotationCw: 'Spin ↻', rotationCcw: 'Spin ↺', waveform: 'Waveform', disc: 'Disc',
+      simLabel: 'Simulation RPM (used instead of the sensor while this panel is open)',
+      simZero: 'Return to 0', idle: 'Waiting — tap START', standby: 'Waiting (standby) — START to resume',
+      running: 'RUNNING', engine: 'Engine', chooseAudioHint: 'Choose an audio file',
+      menuClosed: 'Menu ▾', menuOpen: 'Menu ▴', lock: 'LOCK (fixed pitch)',
+      bgSelect: 'Choose background photo', bgClear: 'Remove background photo', language: 'Language / 言語',
+      themeAccent: 'Accent', themeBg: 'Background color', themePanel: 'Panel', themeFg: 'Text',
+      themeDim: 'Secondary text', themeBorder: 'Border', glow: 'glow',
+      randomColors: 'Random colors 🎲', resetColors: 'Reset colors',
+      loading: 'Loading...', loadedDefault: 'Loaded audio', startFailed: 'Failed to start',
+      nativeLoadFailed: 'Failed to load', decodeFailed: 'Failed to decode audio file',
+      sensorRequestFailed: 'Could not request sensor permission', sensorDenied: 'Motion sensor permission was denied.',
+      sensorUnsupported: 'This browser does not support motion sensors. You can test with SIM mode.',
+      sensorRecovery: 'Recovery: open the browser site settings, allow Motion & Orientation access, then reload the page. If the item is missing, enable Motion & Orientation Access in Safari settings. You can also try without sensors from SIM.',
+      telemetrySending: 'Sending telemetry', telemetryConnectFailed: 'Telemetry connection failed', telemetryInvalid: 'Invalid telemetry URL'
+    },
+    zhHans: {
+      htmlLang: 'zh-Hans', chooseAudio: '选择音频文件', levelWarn: '设备未保持水平（超过 ±30°）',
+      rotationCw: '旋转 ↻', rotationCcw: '旋转 ↺', waveform: '波形', disc: '唱盘',
+      simLabel: '模拟转速（打开此面板时替代传感器输入）',
+      simZero: '归零', idle: '待机中 — 点击 START', standby: '待机（standby）— 点击 START 恢复',
+      running: 'RUNNING', engine: '引擎', chooseAudioHint: '请选择音频文件',
+      menuClosed: '菜单 ▾', menuOpen: '菜单 ▴', lock: 'LOCK（固定音高）',
+      bgSelect: '选择背景照片', bgClear: '移除背景照片', language: '语言 / Language',
+      themeAccent: '强调色', themeBg: '背景色', themePanel: '面板', themeFg: '文字',
+      themeDim: '辅助文字', themeBorder: '边框', glow: '发光',
+      randomColors: '随机颜色 🎲', resetColors: '恢复默认颜色',
+      loading: '加载中…', loadedDefault: '已加载音频', startFailed: '启动失败',
+      nativeLoadFailed: '加载失败', decodeFailed: '音频文件解码失败',
+      sensorRequestFailed: '无法请求传感器权限', sensorDenied: '运动传感器权限被拒绝。',
+      sensorUnsupported: '此浏览器不支持运动传感器。可以使用 SIM 模式测试。',
+      sensorRecovery: '恢复方法：在浏览器的网站设置中允许“运动与方向”访问，然后重新加载页面。如果没有该项目，请在 Safari 设置中开启相关权限。也可使用 SIM 无传感器测试。',
+      telemetrySending: '正在发送遥测', telemetryConnectFailed: '遥测连接失败', telemetryInvalid: '遥测 URL 无效'
+    },
+    zhHant: {
+      htmlLang: 'zh-Hant', chooseAudio: '選擇音訊檔', levelWarn: '裝置未保持水平（超過 ±30°）',
+      rotationCw: '旋轉 ↻', rotationCcw: '旋轉 ↺', waveform: '波形', disc: '唱盤',
+      simLabel: '模擬轉速（開啟此面板時會取代感測器輸入）',
+      simZero: '歸零', idle: '待機中 — 點擊 START', standby: '待機（standby）— 點擊 START 恢復',
+      running: 'RUNNING', engine: '引擎', chooseAudioHint: '請選擇音訊檔',
+      menuClosed: '選單 ▾', menuOpen: '選單 ▴', lock: 'LOCK（固定音高）',
+      bgSelect: '選擇背景照片', bgClear: '移除背景照片', language: '語言 / Language',
+      themeAccent: '強調色', themeBg: '背景色', themePanel: '面板', themeFg: '文字',
+      themeDim: '輔助文字', themeBorder: '邊框', glow: '發光',
+      randomColors: '隨機顏色 🎲', resetColors: '恢復預設顏色',
+      loading: '載入中…', loadedDefault: '已載入音訊', startFailed: '啟動失敗',
+      nativeLoadFailed: '載入失敗', decodeFailed: '音訊檔解碼失敗',
+      sensorRequestFailed: '無法要求感測器權限', sensorDenied: '動作感測器權限被拒絕。',
+      sensorUnsupported: '此瀏覽器不支援動作感測器。可使用 SIM 模式測試。',
+      sensorRecovery: '恢復方法：在瀏覽器網站設定中允許「動作與方向」存取，然後重新載入頁面。若沒有該項目，請在 Safari 設定中開啟相關權限。也可使用 SIM 無感測器測試。',
+      telemetrySending: '正在傳送遙測', telemetryConnectFailed: '遙測連線失敗', telemetryInvalid: '遙測 URL 無效'
+    },
+    ko: {
+      htmlLang: 'ko', chooseAudio: '오디오 파일 선택', levelWarn: '기기가 수평이 아닙니다(±30° 초과)',
+      rotationCw: '회전 ↻', rotationCcw: '회전 ↺', waveform: '파형', disc: '디스크',
+      simLabel: '시뮬레이션 RPM(이 패널이 열려 있는 동안 센서 대신 사용)',
+      simZero: '0으로 되돌리기', idle: '대기 중 — START를 탭하세요', standby: '대기(standby) — START로 재개',
+      running: 'RUNNING', engine: '엔진', chooseAudioHint: '오디오 파일을 선택하세요',
+      menuClosed: '메뉴 ▾', menuOpen: '메뉴 ▴', lock: 'LOCK(피치 고정)',
+      bgSelect: '배경 사진 선택', bgClear: '배경 사진 제거', language: '언어 / Language',
+      themeAccent: '강조색', themeBg: '배경색', themePanel: '패널', themeFg: '텍스트',
+      themeDim: '보조 텍스트', themeBorder: '테두리', glow: 'glow',
+      randomColors: '랜덤 색상 🎲', resetColors: '기본 색상으로',
+      loading: '불러오는 중…', loadedDefault: '불러온 오디오', startFailed: '시작 실패',
+      nativeLoadFailed: '불러오기 실패', decodeFailed: '오디오 파일 디코딩 실패',
+      sensorRequestFailed: '센서 권한을 요청할 수 없습니다', sensorDenied: '모션 센서 권한이 거부되었습니다.',
+      sensorUnsupported: '이 브라우저는 모션 센서를 지원하지 않습니다. SIM 모드로 테스트할 수 있습니다.',
+      sensorRecovery: '복구: 브라우저 사이트 설정에서 모션 및 방향 접근을 허용한 뒤 페이지를 새로고침하세요. 항목이 없으면 Safari 설정에서 관련 권한을 켜세요. SIM으로 센서 없이도 테스트할 수 있습니다.',
+      telemetrySending: '텔레메트리 전송 중', telemetryConnectFailed: '텔레메트리 연결 실패', telemetryInvalid: '잘못된 텔레메트리 URL'
+    },
+    fr: {
+      htmlLang: 'fr', chooseAudio: 'Choisir un fichier audio', levelWarn: 'L’appareil n’est pas à plat (plus de ±30°)',
+      rotationCw: 'Rotation ↻', rotationCcw: 'Rotation ↺', waveform: 'Forme d’onde', disc: 'Disque',
+      simLabel: 'RPM simulé (remplace le capteur tant que ce panneau est ouvert)',
+      simZero: 'Revenir à 0', idle: 'En attente — touche START', standby: 'En attente (standby) — START pour reprendre',
+      running: 'RUNNING', engine: 'Moteur', chooseAudioHint: 'Choisis un fichier audio',
+      menuClosed: 'Menu ▾', menuOpen: 'Menu ▴', lock: 'LOCK (hauteur fixe)',
+      bgSelect: 'Choisir une photo de fond', bgClear: 'Retirer la photo de fond', language: 'Langue / Language',
+      themeAccent: 'Accent', themeBg: 'Couleur de fond', themePanel: 'Panneau', themeFg: 'Texte',
+      themeDim: 'Texte secondaire', themeBorder: 'Bordure', glow: 'glow',
+      randomColors: 'Couleurs aléatoires 🎲', resetColors: 'Réinitialiser les couleurs',
+      loading: 'Chargement…', loadedDefault: 'Audio chargé', startFailed: 'Échec du démarrage',
+      nativeLoadFailed: 'Échec du chargement', decodeFailed: 'Échec du décodage audio',
+      sensorRequestFailed: 'Impossible de demander l’autorisation du capteur', sensorDenied: 'L’autorisation du capteur de mouvement a été refusée.',
+      sensorUnsupported: 'Ce navigateur ne prend pas en charge les capteurs de mouvement. Le mode SIM permet de tester.',
+      sensorRecovery: 'Récupération : ouvre les réglages du site, autorise l’accès aux mouvements et à l’orientation, puis recharge la page. Si l’option manque, active-la dans les réglages Safari. Le mode SIM permet aussi un essai sans capteur.',
+      telemetrySending: 'Envoi de télémétrie', telemetryConnectFailed: 'Échec de connexion télémétrie', telemetryInvalid: 'URL de télémétrie invalide'
+    },
+    de: {
+      htmlLang: 'de', chooseAudio: 'Audiodatei wählen', levelWarn: 'Gerät ist nicht waagerecht (über ±30°)',
+      rotationCw: 'Drehen ↻', rotationCcw: 'Drehen ↺', waveform: 'Wellenform', disc: 'Platte',
+      simLabel: 'Simulierte RPM (ersetzt den Sensor, solange dieses Panel offen ist)',
+      simZero: 'Auf 0 zurück', idle: 'Warten — START antippen', standby: 'Warten (Standby) — START zum Fortsetzen',
+      running: 'RUNNING', engine: 'Engine', chooseAudioHint: 'Audiodatei wählen',
+      menuClosed: 'Menü ▾', menuOpen: 'Menü ▴', lock: 'LOCK (Pitch fixiert)',
+      bgSelect: 'Hintergrundfoto wählen', bgClear: 'Hintergrundfoto entfernen', language: 'Sprache / Language',
+      themeAccent: 'Akzent', themeBg: 'Hintergrundfarbe', themePanel: 'Panel', themeFg: 'Text',
+      themeDim: 'Sekundärtext', themeBorder: 'Rahmen', glow: 'glow',
+      randomColors: 'Zufällige Farben 🎲', resetColors: 'Farben zurücksetzen',
+      loading: 'Laden…', loadedDefault: 'Geladenes Audio', startFailed: 'Start fehlgeschlagen',
+      nativeLoadFailed: 'Laden fehlgeschlagen', decodeFailed: 'Audiodatei konnte nicht decodiert werden',
+      sensorRequestFailed: 'Sensorberechtigung konnte nicht angefordert werden', sensorDenied: 'Berechtigung für Bewegungssensor wurde verweigert.',
+      sensorUnsupported: 'Dieser Browser unterstützt keine Bewegungssensoren. Testen ist im SIM-Modus möglich.',
+      sensorRecovery: 'Wiederherstellung: Website-Einstellungen öffnen, Zugriff auf Bewegung & Ausrichtung erlauben und Seite neu laden. Falls die Option fehlt, in Safari-Einstellungen aktivieren. SIM funktioniert auch ohne Sensoren.',
+      telemetrySending: 'Telemetrie wird gesendet', telemetryConnectFailed: 'Telemetrie-Verbindung fehlgeschlagen', telemetryInvalid: 'Ungültige Telemetrie-URL'
+    },
+    es: {
+      htmlLang: 'es', chooseAudio: 'Elegir archivo de audio', levelWarn: 'El dispositivo no está nivelado (más de ±30°)',
+      rotationCw: 'Giro ↻', rotationCcw: 'Giro ↺', waveform: 'Forma de onda', disc: 'Disco',
+      simLabel: 'RPM de simulación (sustituye al sensor mientras este panel está abierto)',
+      simZero: 'Volver a 0', idle: 'En espera — toca START', standby: 'En espera (standby) — START para reanudar',
+      running: 'RUNNING', engine: 'Motor', chooseAudioHint: 'Elige un archivo de audio',
+      menuClosed: 'Menú ▾', menuOpen: 'Menú ▴', lock: 'LOCK (tono fijo)',
+      bgSelect: 'Elegir foto de fondo', bgClear: 'Quitar foto de fondo', language: 'Idioma / Language',
+      themeAccent: 'Acento', themeBg: 'Color de fondo', themePanel: 'Panel', themeFg: 'Texto',
+      themeDim: 'Texto secundario', themeBorder: 'Borde', glow: 'glow',
+      randomColors: 'Colores aleatorios 🎲', resetColors: 'Restablecer colores',
+      loading: 'Cargando…', loadedDefault: 'Audio cargado', startFailed: 'Error al iniciar',
+      nativeLoadFailed: 'Error al cargar', decodeFailed: 'No se pudo decodificar el audio',
+      sensorRequestFailed: 'No se pudo solicitar permiso del sensor', sensorDenied: 'Se denegó el permiso del sensor de movimiento.',
+      sensorUnsupported: 'Este navegador no admite sensores de movimiento. Puedes probar con el modo SIM.',
+      sensorRecovery: 'Recuperación: abre los ajustes del sitio, permite Movimiento y orientación, y recarga la página. Si no aparece, actívalo en ajustes de Safari. También puedes probar sin sensores con SIM.',
+      telemetrySending: 'Enviando telemetría', telemetryConnectFailed: 'Falló la conexión de telemetría', telemetryInvalid: 'URL de telemetría no válida'
+    },
+    it: {
+      htmlLang: 'it', chooseAudio: 'Scegli file audio', levelWarn: 'Il dispositivo non è in piano (oltre ±30°)',
+      rotationCw: 'Rotazione ↻', rotationCcw: 'Rotazione ↺', waveform: 'Forma d’onda', disc: 'Disco',
+      simLabel: 'RPM simulati (sostituiscono il sensore mentre questo pannello è aperto)',
+      simZero: 'Torna a 0', idle: 'In attesa — tocca START', standby: 'In attesa (standby) — START per riprendere',
+      running: 'RUNNING', engine: 'Motore', chooseAudioHint: 'Scegli un file audio',
+      menuClosed: 'Menu ▾', menuOpen: 'Menu ▴', lock: 'LOCK (pitch fisso)',
+      bgSelect: 'Scegli foto di sfondo', bgClear: 'Rimuovi foto di sfondo', language: 'Lingua / Language',
+      themeAccent: 'Accento', themeBg: 'Colore sfondo', themePanel: 'Pannello', themeFg: 'Testo',
+      themeDim: 'Testo secondario', themeBorder: 'Bordo', glow: 'glow',
+      randomColors: 'Colori casuali 🎲', resetColors: 'Ripristina colori',
+      loading: 'Caricamento…', loadedDefault: 'Audio caricato', startFailed: 'Avvio non riuscito',
+      nativeLoadFailed: 'Caricamento non riuscito', decodeFailed: 'Decodifica audio non riuscita',
+      sensorRequestFailed: 'Impossibile richiedere il permesso del sensore', sensorDenied: 'Permesso del sensore di movimento negato.',
+      sensorUnsupported: 'Questo browser non supporta i sensori di movimento. Puoi provare con la modalità SIM.',
+      sensorRecovery: 'Recupero: apri le impostazioni del sito, consenti Movimento e orientamento, poi ricarica la pagina. Se manca l’opzione, abilitala nelle impostazioni Safari. Puoi anche provare senza sensori con SIM.',
+      telemetrySending: 'Invio telemetria', telemetryConnectFailed: 'Connessione telemetria non riuscita', telemetryInvalid: 'URL telemetria non valido'
+    },
+    pt: {
+      htmlLang: 'pt', chooseAudio: 'Escolher arquivo de áudio', levelWarn: 'O dispositivo não está nivelado (mais de ±30°)',
+      rotationCw: 'Girar ↻', rotationCcw: 'Girar ↺', waveform: 'Forma de onda', disc: 'Disco',
+      simLabel: 'RPM de simulação (substitui o sensor enquanto este painel estiver aberto)',
+      simZero: 'Voltar a 0', idle: 'Aguardando — toque em START', standby: 'Aguardando (standby) — START para retomar',
+      running: 'RUNNING', engine: 'Motor', chooseAudioHint: 'Escolha um arquivo de áudio',
+      menuClosed: 'Menu ▾', menuOpen: 'Menu ▴', lock: 'LOCK (pitch fixo)',
+      bgSelect: 'Escolher foto de fundo', bgClear: 'Remover foto de fundo', language: 'Idioma / Language',
+      themeAccent: 'Destaque', themeBg: 'Cor de fundo', themePanel: 'Painel', themeFg: 'Texto',
+      themeDim: 'Texto secundário', themeBorder: 'Borda', glow: 'glow',
+      randomColors: 'Cores aleatórias 🎲', resetColors: 'Redefinir cores',
+      loading: 'Carregando…', loadedDefault: 'Áudio carregado', startFailed: 'Falha ao iniciar',
+      nativeLoadFailed: 'Falha ao carregar', decodeFailed: 'Falha ao decodificar áudio',
+      sensorRequestFailed: 'Não foi possível solicitar permissão do sensor', sensorDenied: 'Permissão do sensor de movimento negada.',
+      sensorUnsupported: 'Este navegador não suporta sensores de movimento. Você pode testar com o modo SIM.',
+      sensorRecovery: 'Recuperação: abra as configurações do site, permita Movimento e orientação, e recarregue a página. Se não aparecer, ative nas configurações do Safari. Também é possível testar sem sensores com SIM.',
+      telemetrySending: 'Enviando telemetria', telemetryConnectFailed: 'Falha na conexão de telemetria', telemetryInvalid: 'URL de telemetria inválida'
+    },
+    ru: {
+      htmlLang: 'ru', chooseAudio: 'Выбрать аудиофайл', levelWarn: 'Устройство не горизонтально (более ±30°)',
+      rotationCw: 'Вращение ↻', rotationCcw: 'Вращение ↺', waveform: 'Волна', disc: 'Диск',
+      simLabel: 'Симуляция RPM (используется вместо сенсора, пока панель открыта)',
+      simZero: 'Вернуть к 0', idle: 'Ожидание — нажмите START', standby: 'Ожидание (standby) — START для продолжения',
+      running: 'RUNNING', engine: 'Движок', chooseAudioHint: 'Выберите аудиофайл',
+      menuClosed: 'Меню ▾', menuOpen: 'Меню ▴', lock: 'LOCK (фиксированный тон)',
+      bgSelect: 'Выбрать фото фона', bgClear: 'Удалить фото фона', language: 'Язык / Language',
+      themeAccent: 'Акцент', themeBg: 'Цвет фона', themePanel: 'Панель', themeFg: 'Текст',
+      themeDim: 'Вторичный текст', themeBorder: 'Рамка', glow: 'glow',
+      randomColors: 'Случайные цвета 🎲', resetColors: 'Сбросить цвета',
+      loading: 'Загрузка…', loadedDefault: 'Загруженное аудио', startFailed: 'Не удалось запустить',
+      nativeLoadFailed: 'Не удалось загрузить', decodeFailed: 'Не удалось декодировать аудиофайл',
+      sensorRequestFailed: 'Не удалось запросить разрешение сенсора', sensorDenied: 'Разрешение датчика движения отклонено.',
+      sensorUnsupported: 'Этот браузер не поддерживает датчики движения. Можно проверить в режиме SIM.',
+      sensorRecovery: 'Восстановление: откройте настройки сайта, разрешите движение и ориентацию, затем перезагрузите страницу. Если пункта нет, включите доступ в настройках Safari. Также можно проверить без сенсоров через SIM.',
+      telemetrySending: 'Отправка телеметрии', telemetryConnectFailed: 'Ошибка подключения телеметрии', telemetryInvalid: 'Недействительный URL телеметрии'
+    },
+    vi: {
+      htmlLang: 'vi', chooseAudio: 'Chọn tệp âm thanh', levelWarn: 'Thiết bị không nằm ngang (quá ±30°)',
+      rotationCw: 'Xoay ↻', rotationCcw: 'Xoay ↺', waveform: 'Dạng sóng', disc: 'Đĩa',
+      simLabel: 'RPM mô phỏng (dùng thay cảm biến khi bảng này mở)',
+      simZero: 'Về 0', idle: 'Đang chờ — chạm START', standby: 'Đang chờ (standby) — START để tiếp tục',
+      running: 'RUNNING', engine: 'Engine', chooseAudioHint: 'Chọn một tệp âm thanh',
+      menuClosed: 'Menu ▾', menuOpen: 'Menu ▴', lock: 'LOCK (cố định pitch)',
+      bgSelect: 'Chọn ảnh nền', bgClear: 'Xóa ảnh nền', language: 'Ngôn ngữ / Language',
+      themeAccent: 'Màu nhấn', themeBg: 'Màu nền', themePanel: 'Bảng', themeFg: 'Chữ',
+      themeDim: 'Chữ phụ', themeBorder: 'Viền', glow: 'glow',
+      randomColors: 'Màu ngẫu nhiên 🎲', resetColors: 'Đặt lại màu',
+      loading: 'Đang tải…', loadedDefault: 'Âm thanh đã tải', startFailed: 'Không thể bắt đầu',
+      nativeLoadFailed: 'Tải thất bại', decodeFailed: 'Không giải mã được tệp âm thanh',
+      sensorRequestFailed: 'Không thể xin quyền cảm biến', sensorDenied: 'Quyền cảm biến chuyển động bị từ chối.',
+      sensorUnsupported: 'Trình duyệt này không hỗ trợ cảm biến chuyển động. Bạn có thể thử bằng chế độ SIM.',
+      sensorRecovery: 'Khôi phục: mở cài đặt trang, cho phép Truy cập chuyển động và hướng, rồi tải lại trang. Nếu không có mục này, bật trong cài đặt Safari. Cũng có thể thử không cần cảm biến bằng SIM.',
+      telemetrySending: 'Đang gửi telemetry', telemetryConnectFailed: 'Kết nối telemetry thất bại', telemetryInvalid: 'URL telemetry không hợp lệ'
+    },
+    th: {
+      htmlLang: 'th', chooseAudio: 'เลือกไฟล์เสียง', levelWarn: 'อุปกรณ์ไม่ได้วางราบ (เกิน ±30°)',
+      rotationCw: 'หมุน ↻', rotationCcw: 'หมุน ↺', waveform: 'เวฟฟอร์ม', disc: 'แผ่น',
+      simLabel: 'RPM จำลอง (ใช้แทนเซ็นเซอร์ขณะเปิดแผงนี้)',
+      simZero: 'กลับเป็น 0', idle: 'รออยู่ — แตะ START', standby: 'รออยู่ (standby) — START เพื่อเล่นต่อ',
+      running: 'RUNNING', engine: 'เอนจิน', chooseAudioHint: 'เลือกไฟล์เสียง',
+      menuClosed: 'เมนู ▾', menuOpen: 'เมนู ▴', lock: 'LOCK (ล็อก pitch)',
+      bgSelect: 'เลือกภาพพื้นหลัง', bgClear: 'ลบภาพพื้นหลัง', language: 'ภาษา / Language',
+      themeAccent: 'สีเน้น', themeBg: 'สีพื้นหลัง', themePanel: 'แผง', themeFg: 'ข้อความ',
+      themeDim: 'ข้อความรอง', themeBorder: 'ขอบ', glow: 'glow',
+      randomColors: 'สุ่มสี 🎲', resetColors: 'รีเซ็ตสี',
+      loading: 'กำลังโหลด…', loadedDefault: 'เสียงที่โหลด', startFailed: 'เริ่มไม่สำเร็จ',
+      nativeLoadFailed: 'โหลดไม่สำเร็จ', decodeFailed: 'ถอดรหัสไฟล์เสียงไม่สำเร็จ',
+      sensorRequestFailed: 'ขออนุญาตเซ็นเซอร์ไม่ได้', sensorDenied: 'สิทธิ์เซ็นเซอร์การเคลื่อนไหวถูกปฏิเสธ',
+      sensorUnsupported: 'เบราว์เซอร์นี้ไม่รองรับเซ็นเซอร์การเคลื่อนไหว สามารถทดสอบด้วยโหมด SIM',
+      sensorRecovery: 'การกู้คืน: เปิดการตั้งค่าเว็บไซต์ อนุญาต Motion & Orientation แล้วโหลดหน้าใหม่ หากไม่มีตัวเลือก ให้เปิดใน Safari settings หรือทดสอบแบบไม่ใช้เซ็นเซอร์ด้วย SIM',
+      telemetrySending: 'กำลังส่ง telemetry', telemetryConnectFailed: 'เชื่อมต่อ telemetry ไม่สำเร็จ', telemetryInvalid: 'URL telemetry ไม่ถูกต้อง'
+    },
+    ar: {
+      htmlLang: 'ar', chooseAudio: 'اختر ملف صوت', levelWarn: 'الجهاز غير مستوٍ (أكثر من ±30°)',
+      rotationCw: 'دوران ↻', rotationCcw: 'دوران ↺', waveform: 'الموجة', disc: 'القرص',
+      simLabel: 'RPM محاكاة (يُستخدم بدل المستشعر أثناء فتح هذه اللوحة)',
+      simZero: 'العودة إلى 0', idle: 'في الانتظار — اضغط START', standby: 'في الانتظار (standby) — START للمتابعة',
+      running: 'RUNNING', engine: 'المحرك', chooseAudioHint: 'اختر ملف صوت',
+      menuClosed: 'القائمة ▾', menuOpen: 'القائمة ▴', lock: 'LOCK (تثبيت الطبقة)',
+      bgSelect: 'اختر صورة خلفية', bgClear: 'إزالة صورة الخلفية', language: 'اللغة / Language',
+      themeAccent: 'لون التمييز', themeBg: 'لون الخلفية', themePanel: 'اللوحة', themeFg: 'النص',
+      themeDim: 'النص الثانوي', themeBorder: 'الحد', glow: 'glow',
+      randomColors: 'ألوان عشوائية 🎲', resetColors: 'إعادة ضبط الألوان',
+      loading: 'جارٍ التحميل…', loadedDefault: 'الصوت المحمّل', startFailed: 'فشل البدء',
+      nativeLoadFailed: 'فشل التحميل', decodeFailed: 'فشل فك ترميز ملف الصوت',
+      sensorRequestFailed: 'تعذر طلب إذن المستشعر', sensorDenied: 'تم رفض إذن مستشعر الحركة.',
+      sensorUnsupported: 'هذا المتصفح لا يدعم مستشعرات الحركة. يمكنك الاختبار بوضع SIM.',
+      sensorRecovery: 'الاستعادة: افتح إعدادات الموقع، اسمح بالحركة والاتجاه، ثم أعد تحميل الصفحة. إذا لم يظهر الخيار ففعّله من إعدادات Safari. يمكن التجربة بدون مستشعرات عبر SIM.',
+      telemetrySending: 'جارٍ إرسال القياسات', telemetryConnectFailed: 'فشل اتصال القياسات', telemetryInvalid: 'URL القياسات غير صالح'
+    }
+  };
+  let savedLanguage = '';
+  try { savedLanguage = localStorage.getItem('tt-language') || ''; } catch (e) {}
+  let currentLanguage = I18N[window.__ttInitialLanguage] ? window.__ttInitialLanguage : (I18N[savedLanguage] ? savedLanguage : 'ja');
+  const LANGUAGE_ORDER = Object.keys(I18N);
+  function text(key) {
+    return (I18N[currentLanguage] && I18N[currentLanguage][key]) || I18N.ja[key] || key;
+  }
+  function setText(el, value) {
+    if (el) el.textContent = value;
+  }
+  function applyLanguage(language) {
+    currentLanguage = I18N[language] ? language : 'ja';
+    try { localStorage.setItem('tt-language', currentLanguage); } catch (e) {}
+    document.documentElement.lang = text('htmlLang');
+    document.documentElement.dir = currentLanguage === 'ar' ? 'rtl' : 'ltr';
+    setText(fileBtnLabel, text('chooseAudio'));
+    setText(warnEl, text('levelWarn'));
+    setText(simLabel, text('simLabel'));
+    setText(simZero, text('simZero'));
+    setText(menuBtn, menuPanel.classList.contains('open') ? text('menuOpen') : text('menuClosed'));
+    setText(lockBtn, text('lock'));
+    setText(bgBtn, text('bgSelect'));
+    setText(bgClearBtn, text('bgClear'));
+    setText(languageBtn, text('language'));
+    setText($('themeAccentLabel'), text('themeAccent'));
+    setText($('themeBgLabel'), text('themeBg'));
+    setText($('themePanelLabel'), text('themePanel'));
+    setText($('themeFgLabel'), text('themeFg'));
+    setText($('themeDimLabel'), text('themeDim'));
+    setText($('themeBorderLabel'), text('themeBorder'));
+    glowLabels.forEach((label) => setText(label, text('glow')));
+    setText(themeRandom, text('randomColors'));
+    setText(themeReset, text('resetColors'));
+    updateTransportLabels();
+  }
+  function updateTransportLabels() {
+    setText(startBtn, started ? text('running') : 'START');
+    setText(displayBtn, displayMode === 'disc' ? text('waveform') : text('disc'));
+    setText(dirBtn, dirSign === -1 ? text('rotationCw') : text('rotationCcw'));
+    renderStatus();
+  }
+
+  // ---------- 状態 ----------
+  let ctx = null;          // AudioContext
+  let engine = null;       // 再生エンジン（Worklet or ScriptProcessor）
+  let audioBuffer = null;  // デコード済み音源
+  let started = false;
+  let seeking = false;     // 再生位置バーをドラッグ中か
+  let baseKey = '33';
+  let emaDps = 0;          // 平滑化済み角速度 [deg/s]
+  let sensorActive = false;
+  let levelOK = true;
+  let simMode = false;
+  // rotationRate.alpha は反時計回りが正（右手系）。レコードは時計回りに回るため
+  // 既定で符号を反転し、時計回り=順方向再生にする。端末差異向けに反転トグルあり。
+  let dirSign = -1;
+  let discAngle = 0;
+  let displayMode = 'disc';   // 'disc'（レコード回転）| 'wave'（波形スクロール）
+  let waveData = null;        // 振幅エンベロープ（0..1）
+  let waveRate = 0;           // waveData の points/sec
+  let zoomSec = 6;            // 波形表示の横スパン[秒]（ピンチで変更）
+  let scrubbing = false, scrubLastX = 0;  // 波形ドラッグでスクラブ中か
+  let cuePos = null;          // CUE位置（0..1）。null=未設定
+  let lastTime = 0;
+  let lastSpeed = 0;        // 直近にエンジンへ渡した速度（デバッグフック用）
+  let statusMode = 'idle';
+  let statusEngineType = '';
+  let statusEngineNeedsAudio = false;
+  let statusTelemetryURL = '';
+
+  function renderStatus() {
+    if (statusMode === 'engine') {
+      statusEl.textContent = text('engine') + ': ' + statusEngineType +
+        (statusEngineNeedsAudio ? ' — ' + text('chooseAudioHint') : '');
+    } else if (statusMode === 'standby') {
+      statusEl.textContent = text('standby');
+    } else if (statusMode === 'telemetry') {
+      statusEl.textContent = text('telemetrySending') + ': ' + statusTelemetryURL;
+    } else {
+      statusEl.textContent = text('idle');
+    }
+  }
+  function setStatusIdle() {
+    statusMode = 'idle';
+    renderStatus();
+  }
+  function setStatusStandby() {
+    statusMode = 'standby';
+    renderStatus();
+  }
+  function setStatusEngine(type, needsAudio) {
+    statusMode = 'engine';
+    statusEngineType = type;
+    statusEngineNeedsAudio = !!needsAudio;
+    renderStatus();
+  }
+  function setStatusTelemetry(url) {
+    statusMode = 'telemetry';
+    statusTelemetryURL = url;
+    renderStatus();
+  }
+  applyLanguage(currentLanguage);
+
+  // ---------- DEBUG用の生値保持 ----------
+  let debugMode = false;
+  let lastRR = { a: 0, b: 0, g: 0 };   // rotationRate 生値
+  let lastAcc = { x: 0, y: 0, z: 0 };  // accelerationIncludingGravity 生値
+  let lastInterval = 0;                // devicemotion の interval [ms]
+  let motionCount = 0;                 // 受信レート集計用カウンタ
+  let motionRate = 0;                  // events/sec（1秒ごとに更新）
+  let rateWindowStart = 0;
+
+  // ---------- 旧キャリブレーション値の掃除 ----------
+  // v6で軸マッピングを修正し、33⅓=200deg/sを実単位で正しく検知できるようになったため
+  // 実測キャリブレーションは廃止。v5以前に保存された値は再生速度を狂わせるので破棄する。
+  try { localStorage.removeItem('tt_cal_ref33'); } catch (e) { /* localStorage 不可でも継続 */ }
+
+  function showError(msg) {
+    errorEl.textContent = msg;
+    errorEl.classList.add('show');
+  }
+  function clearError() { errorEl.classList.remove('show'); }
+
+  function fmtTime(sec) {
+    sec = Math.max(0, sec | 0);
+    return (sec / 60 | 0) + ':' + String(sec % 60).padStart(2, '0');
+  }
+
+  // ---------- AudioWorklet プロセッサ（インラインコード） ----------
+  // 再生ヘッドを浮動小数で進め、線形補間でサンプルを読む。負の速度=逆再生、0=停止。
+  const WORKLET_CODE = `
+class TurntableProcessor extends AudioWorkletProcessor {
+  constructor() {
+    super();
+    this.channels = null; // Float32Array[]
+    this.length = 0;
+    this.head = 0;        // 再生ヘッド位置（サンプル、浮動小数）
+    this.speed = 0;       // 現在速度（クリック防止のため目標へ緩やかに追従）
+    this.target = 0;      // 目標速度
+    this.blocks = 0;
+    this.port.onmessage = (e) => {
+      const d = e.data;
+      if (d.type === 'buffer') {
+        this.channels = d.channels; this.length = d.length;
+        this.head = 0; this.speed = 0; this.target = 0;
+      } else if (d.type === 'rate') {
+        this.target = d.value;
+      } else if (d.type === 'seek') {
+        this.head = Math.max(0, Math.min(0.999999, d.value)) * this.length;
+      }
+    };
+  }
+  process(inputs, outputs) {
+    const out = outputs[0];
+    if (!this.channels || this.length < 2) return true;
+    const n = out[0].length;
+    const len = this.length;
+    const nch = this.channels.length;
+    for (let i = 0; i < n; i++) {
+      this.speed += (this.target - this.speed) * 0.002; // 約10msの時定数
+      const i0 = Math.floor(this.head);
+      const frac = this.head - i0;
+      const i1 = (i0 + 1) % len;
+      for (let c = 0; c < out.length; c++) {
+        const src = this.channels[c < nch ? c : nch - 1];
+        out[c][i] = src[i0] + (src[i1] - src[i0]) * frac;
+      }
+      this.head += this.speed;
+      // ループ（両端をラップ）
+      if (this.head >= len) this.head -= len;
+      else if (this.head < 0) this.head += len;
+    }
+    // 再生位置を間引いて通知（約20ms間隔）
+    if (++this.blocks % 8 === 0) {
+      this.port.postMessage({ type: 'pos', value: this.head / len });
+    }
+    return true;
+  }
+}
+registerProcessor('turntable', TurntableProcessor);
+`;
+
+  // ---------- 再生エンジン生成 ----------
+  async function createEngine(audioCtx) {
+    // AudioWorklet 優先。実機WKWebViewでは blob: が弾かれScriptProcessorに落ちるため、
+    // ① 別ファイル(相対URL) → ② blob → ③ ScriptProcessor の順で試す。
+    if (audioCtx.audioWorklet && typeof AudioWorkletNode !== 'undefined') {
+      let added = false;
+      try {
+        await audioCtx.audioWorklet.addModule('turntable-worklet.js');   // ① 別ファイル
+        added = true;
+      } catch (e1) {
+        window.__ttWorkletError = 'file: ' + ((e1 && e1.message) || e1);
+        try {
+          const url = URL.createObjectURL(new Blob([WORKLET_CODE], { type: 'application/javascript' }));
+          await audioCtx.audioWorklet.addModule(url);                    // ② blob
+          URL.revokeObjectURL(url);
+          added = true;
+        } catch (e2) {
+          window.__ttWorkletError += ' | blob: ' + ((e2 && e2.message) || e2);
+        }
+      }
+      if (added) {
+        try {
+          const node = new AudioWorkletNode(audioCtx, 'turntable', {
+            numberOfInputs: 0, numberOfOutputs: 1, outputChannelCount: [2]
+          });
+          let pos = 0;
+          node.port.onmessage = (e) => { if (e.data.type === 'pos') pos = e.data.value; };
+          node.connect(audioCtx.destination);
+          return {
+            type: 'AudioWorklet',
+            setBuffer(buf) {
+              const chs = [];
+              for (let c = 0; c < buf.numberOfChannels; c++) chs.push(buf.getChannelData(c).slice(0));
+              node.port.postMessage({ type: 'buffer', channels: chs, length: buf.length },
+                chs.map((a) => a.buffer));
+              pos = 0;
+            },
+            setRate(v) { node.port.postMessage({ type: 'rate', value: v }); },
+            setPosition(p) { pos = p; node.port.postMessage({ type: 'seek', value: p }); },
+            getPosition() { return pos; }
+          };
+        } catch (e3) {
+          window.__ttWorkletError = (window.__ttWorkletError || '') + ' | node: ' + ((e3 && e3.message) || e3);
+        }
+      }
+    }
+    // ScriptProcessor フォールバック（ロジックはWorkletと同一）
+    const node = audioCtx.createScriptProcessor(1024, 1, 2);
+    const st = { channels: null, length: 0, head: 0, speed: 0, target: 0 };
+    node.onaudioprocess = (ev) => {
+      const ob = ev.outputBuffer;
+      const n = ob.length;
+      const L = ob.getChannelData(0), R = ob.getChannelData(1);
+      if (!st.channels || st.length < 2) { L.fill(0); R.fill(0); return; }
+      const len = st.length;
+      const srcL = st.channels[0];
+      const srcR = st.channels.length > 1 ? st.channels[1] : st.channels[0];
+      for (let i = 0; i < n; i++) {
+        st.speed += (st.target - st.speed) * 0.002;
+        const i0 = Math.floor(st.head);
+        const frac = st.head - i0;
+        const i1 = (i0 + 1) % len;
+        L[i] = srcL[i0] + (srcL[i1] - srcL[i0]) * frac;
+        R[i] = srcR[i0] + (srcR[i1] - srcR[i0]) * frac;
+        st.head += st.speed;
+        if (st.head >= len) st.head -= len;
+        else if (st.head < 0) st.head += len;
+      }
+    };
+    node.connect(audioCtx.destination);
+    return {
+      type: 'ScriptProcessor',
+      setBuffer(buf) {
+        const chs = [];
+        for (let c = 0; c < buf.numberOfChannels; c++) chs.push(buf.getChannelData(c));
+        st.channels = chs; st.length = buf.length; st.head = 0; st.speed = 0; st.target = 0;
+      },
+      setRate(v) { st.target = v; },
+      setPosition(p) { st.head = Math.max(0, Math.min(0.999999, p)) * st.length; },
+      getPosition() { return st.length ? st.head / st.length : 0; }
+    };
+  }
+
+  function ensureCtx() {
+    if (!ctx) {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      ctx = new AC();
+    }
+    return ctx;
+  }
+
+  // ---------- センサー ----------
+  // スマホの置き方に依存しないよう、角速度ベクトルを重力方向に射影して
+  // 「世界の鉛直軸まわりの回転速度」だけを抜き出す。
+  //   ω(device) = (wx, wy, wz) [deg/s]
+  //   g(device) = accelerationIncludingGravity
+  //   ω_vertical = -(ω · g) / |g|   （-ĝ = 世界の上向き）
+  // 注: iOS Safariのrotationrateは α=X / β=Y / γ=Z（W3C仕様 α=Z / β=X / γ=Y と異なる）。
+  //     実機ログで confirmed（γ に -200 deg/s が出る）。
+  const IS_IOS = /iPad|iPhone|iPod/.test(navigator.userAgent) ||
+    (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  // ---------- 操作精度：1€フィルタ＋ピッチロック ----------
+  let lockEnabled = true;
+  let locked = false, lockedSpeed = 0, lockSteadySince = 0;
+  let speedHist = [];                            // {t, v}
+
+  function makeOneEuro(minCutoff, beta, dCutoff) {
+    let xPrev = 0, dxPrev = 0, started = false;
+    const alpha = (cutoff, dt) => { const tau = 1 / (2 * Math.PI * cutoff); return 1 / (1 + tau / dt); };
+    return {
+      filter(x, dt) {
+        if (!started || !(dt > 0)) { started = true; xPrev = x; dxPrev = 0; return x; }
+        const dx = (x - xPrev) / dt;
+        dxPrev += alpha(dCutoff, dt) * (dx - dxPrev);
+        const cutoff = minCutoff + beta * Math.abs(dxPrev);
+        xPrev += alpha(cutoff, dt) * (x - xPrev);
+        return xPrev;
+      }
+    };
+  }
+  const dpsFilter = makeOneEuro(OE_MIN_CUTOFF, OE_BETA, OE_DCUTOFF);
+  let lastFilterTime = 0;
+  function filterDps(raw, dtHint) {              // 生角速度を1€フィルタに通して emaDps を更新
+    const now = performance.now();
+    let dt = (dtHint && dtHint > 0) ? dtHint : (lastFilterTime ? (now - lastFilterTime) / 1000 : 1 / 60);
+    lastFilterTime = now;
+    dt = Math.max(0.001, Math.min(0.1, dt));
+    emaDps = dpsFilter.filter(+raw || 0, dt);
+  }
+
+  // ライブ速度にピッチロックを適用して出力速度を返す
+  function applyLock(liveSpeed, now) {
+    if (!lockEnabled) { locked = false; lockSteadySince = 0; return liveSpeed; }
+    speedHist.push({ t: now, v: liveSpeed });
+    while (speedHist.length && now - speedHist[0].t > LOCK_WINDOW_MS) speedHist.shift();
+    const n = speedHist.length || 1;
+    let mean = 0; for (const s of speedHist) mean += s.v; mean /= n;
+    let varr = 0; for (const s of speedHist) varr += (s.v - mean) * (s.v - mean); varr /= n;
+    const std = Math.sqrt(varr);
+    if (locked) {
+      if (Math.abs(liveSpeed - lockedSpeed) > RELEASE_DELTA) { locked = false; lockSteadySince = 0; }
+      else { lockedSpeed += (mean - lockedSpeed) * 0.02; return lockedSpeed; }  // 微小ドリフト追従
+    }
+    if (std < LOCK_STD && Math.abs(mean) > 0.05) {
+      if (!lockSteadySince) lockSteadySince = now;
+      if (now - lockSteadySince >= LOCK_HOLD_MS) {
+        const sign = mean < 0 ? -1 : 1, a = Math.abs(mean);
+        let snapped = a;
+        for (const r of SNAP_RATIOS) if (Math.abs(a - r) <= SNAP_TOL) { snapped = r; break; }
+        lockedSpeed = sign * snapped;
+        locked = true;
+      }
+    } else {
+      lockSteadySince = 0;
+    }
+    return locked ? lockedSpeed : liveSpeed;
+  }
+
+  function onMotion(e) {
+    const rr = e.rotationRate;
+    const g = e.accelerationIncludingGravity;
+    if (!rr || !g) return;
+    let wx, wy, wz;
+    if (IS_IOS) {
+      wx = rr.alpha || 0; wy = rr.beta || 0; wz = rr.gamma || 0;
+    } else {
+      // W3C仕様: α=Z, β=X, γ=Y
+      wx = rr.beta || 0; wy = rr.gamma || 0; wz = rr.alpha || 0;
+    }
+    const gx = g.x || 0, gy = g.y || 0, gz = g.z || 0;
+    // DEBUG表示用に生値を保持
+    lastRR.a = rr.alpha || 0; lastRR.b = rr.beta || 0; lastRR.g = rr.gamma || 0;
+    lastAcc.x = gx; lastAcc.y = gy; lastAcc.z = gz;
+    lastInterval = e.interval || 0;
+    motionCount++;
+    const gmag = Math.hypot(gx, gy, gz);
+    if (gmag < 1) return; // 自由落下等で重力方向不明のときはスキップ
+    const dotted = wx * gx + wy * gy + wz * gz;
+    const dps = -dotted / gmag; // 鉛直軸まわりの角速度 [deg/s]
+    filterDps(dps, e.interval);  // 1€フィルタ（EMAを置換）
+    sensorActive = true;
+    // 水平判定（画面ほぼ上向き＝gのデバイスZ成分が支配的）
+    levelOK = Math.abs(gz) / gmag > LEVEL_COS;
+  }
+
+  // 拒否済み/失敗時の復旧手順（iOSは一度拒否すると以降ダイアログが出ない）
+  const sensorRecovery = () => text('sensorRecovery');
+
+  // ---------- START ----------
+  // 音声エンジン初期化（センサー許可とは独立に関数化。ネイティブ起動からも呼べる）
+  async function initAudio() {
+    const c = ensureCtx();
+    await c.resume();                  // ユーザージェスチャ内での呼び出しが必須
+    if (!engine) {
+      engine = await createEngine(c);  // エンジンは一度だけ生成（スタンバイ復帰時は再生成しない）
+      if (audioBuffer) engine.setBuffer(audioBuffer);
+    }
+    started = true;
+    updateTransportLabels();
+    startBtn.classList.add('running');
+    setStatusEngine(engine.type + (engine.type !== 'AudioWorklet' && window.__ttWorkletError ? ' [' + window.__ttWorkletError + ']' : ''), !audioBuffer);
+  }
+
+  // RUNNING → START（スタンバイ）。再生を止め、位置は保持。再度STARTで復帰。
+  function enterStandby() {
+    started = false;
+    if (engine) engine.setRate(0);
+    startBtn.classList.remove('running');
+    updateTransportLabels();
+    setStatusStandby();
+  }
+
+  startBtn.addEventListener('click', async () => {
+    if (started) { enterStandby(); return; }   // RUNNING中の再押下はスタンバイへ
+    clearError();
+    const NATIVE = !!window.__isNativeHost;   // Swift WKWebView から注入
+    const firstStart = !engine;               // 初回だけ権限取得・センサー配線を行う
+    try {
+      // iOS(Web): requestPermission は他のawaitを挟む前に最初に呼ぶ。
+      // ネイティブは CoreMotion を使うため許可フローは不要（スキップ）。
+      if (firstStart && !NATIVE && typeof DeviceMotionEvent !== 'undefined' &&
+          typeof DeviceMotionEvent.requestPermission === 'function') {
+        let res;
+        try {
+          res = await DeviceMotionEvent.requestPermission();
+        } catch (err) {
+          // ダイアログすら出ない場合（過去に拒否済み・設定でオフなど）はここに来る
+          showError(text('sensorRequestFailed') + ' (' + (err.name || err) + '). ' + sensorRecovery());
+          return;
+        }
+        if (res !== 'granted') {
+          showError(text('sensorDenied') + ' ' + sensorRecovery());
+          return;
+        }
+      }
+      await initAudio();
+      // センサー入力源（初回のみ配線。ネイティブへは開始/再開を都度通知）
+      if (NATIVE) {
+        if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.ttHost) {
+          window.webkit.messageHandlers.ttHost.postMessage({ type: 'start' });
+        }
+      } else if (firstStart) {
+        if (typeof DeviceMotionEvent === 'undefined') {
+          showError(text('sensorUnsupported'));
+        } else {
+          window.addEventListener('devicemotion', onMotion);
+        }
+      }
+    } catch (err) {
+      showError(text('startFailed') + ': ' + (err.message || err));
+    }
+  });
+
+  // ---------- ファイル読み込み ----------
+  // 音源データ(ArrayBuffer)を読み込んでエンジンへ。Web選択/ネイティブ選択の両方から使う。
+  async function loadAudioArrayBuffer(arr, name) {
+    clearError();
+    fileName.textContent = text('loading');
+    try {
+      const c = ensureCtx(); // suspended状態でもデコードは可能
+      const buf = await new Promise((res, rej) => {
+        const p = c.decodeAudioData(arr, res, rej);  // 古いSafari向けにコールバックもカバー
+        if (p && p.then) p.then(res, rej);
+      });
+      audioBuffer = buf;
+      buildWaveform(buf);
+      if (engine) engine.setBuffer(buf);
+      fileName.textContent = name;
+      timeTotal.textContent = fmtTime(buf.duration);
+      // この曲のキーを確定し、保存済みCUEがあれば復元（曲ごとに独立）
+      currentSongKey = songCueKey(name, buf.duration);
+      restoreCueForSong();
+      if (started) setStatusEngine(engine.type, false);
+    } catch (err) {
+      audioBuffer = null;
+      fileName.textContent = '';
+      showError(text('decodeFailed') + ': ' + ((err && err.message) || err));
+    }
+  }
+
+  fileInput.addEventListener('change', async () => {
+    const f = fileInput.files && fileInput.files[0];
+    if (!f) return;
+    await loadAudioArrayBuffer(await f.arrayBuffer(), f.name);
+  });
+
+  // ---------- 基準回転数トグル ----------
+  function setBase(key) {
+    baseKey = key;
+    base33.classList.toggle('active', key === '33');
+    base45.classList.toggle('active', key === '45');
+    if (baseLabel) baseLabel.textContent = key === '33' ? '33⅓' : '45';
+  }
+  base33.addEventListener('click', () => setBase('33'));
+  base45.addEventListener('click', () => setBase('45'));
+
+  // ---------- CUE（タップで打つ/移動、長押し0.5sで解除） ----------
+  // CUE位置を localStorage に「曲ごと」で保存／復元（同じ曲を読み込み直すとCUEが復活）。
+  const CUES_STORE = 'tt-cues';     // { 曲キー: cuePos(0..1) } のマップ
+  let currentSongKey = null;        // 現在ロード中の曲キー（未ロード時は null）
+  function loadCueMap() {
+    try { return JSON.parse(localStorage.getItem(CUES_STORE)) || {}; } catch (e) { return {}; }
+  }
+  function saveCueMap(m) {
+    try { localStorage.setItem(CUES_STORE, JSON.stringify(m)); } catch (e) {}
+  }
+  // 曲キー = ファイル名 + 長さ（同名・別尺を区別、同一ファイル再読込で一致）
+  function songCueKey(name, dur) { return (name || '') + '#' + (Number(dur) || 0).toFixed(1); }
+  function saveCue() {
+    if (!currentSongKey) return;    // 曲未ロード中は保存しない
+    const m = loadCueMap();
+    if (cuePos === null) delete m[currentSongKey];
+    else m[currentSongKey] = cuePos;
+    saveCueMap(m);
+  }
+  // 曲ロード時：その曲の保存済みCUEを復元（自動シークはせずマーカー/表示のみ）
+  function restoreCueForSong() {
+    const m = loadCueMap();
+    const v = currentSongKey ? m[currentSongKey] : undefined;
+    cuePos = (typeof v === 'number' && v >= 0 && v <= 1) ? v : null;
+    updateCueBtn();
+  }
+  function updateCueBtn() { cueBtn.textContent = (cuePos === null) ? 'CUE' : 'CUE ●'; }
+  function cueTap() {
+    // ネイティブ実行時：asau の CUE1 へ頭出しさせる（Swift が MIDI CC で送出）。
+    // Web のオーディオエンジン有無に依存せず、CUE 押下＝asau頭出しの指令を送る。
+    if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.ttHost) {
+      window.webkit.messageHandlers.ttHost.postMessage({ type: 'cue', slot: 1 });
+    }
+    if (!engine) return;
+    if (cuePos === null) cuePos = engine.getPosition();   // 未設定 → 現在位置にCUEを打つ
+    else engine.setPosition(cuePos);                      // 設定済み → CUEへ移動
+    updateCueBtn();
+    saveCue();
+  }
+  let cueTimer = null, cueLong = false;
+  cueBtn.addEventListener('pointerdown', () => {
+    cueLong = false;
+    cueTimer = setTimeout(() => { cueLong = true; cuePos = null; updateCueBtn(); saveCue(); }, 500); // 長押しで解除
+  });
+  const cueRelease = () => { if (cueTimer) { clearTimeout(cueTimer); cueTimer = null; } };
+  cueBtn.addEventListener('pointerup', () => { cueRelease(); if (!cueLong) cueTap(); });
+  cueBtn.addEventListener('pointercancel', cueRelease);
+
+  // ---------- メニュー（LOCK などを格納） ----------
+  menuBtn.addEventListener('click', () => {
+    const open = menuPanel.classList.toggle('open');
+    menuBtn.classList.toggle('open', open);
+    menuBtn.textContent = open ? text('menuOpen') : text('menuClosed');
+    if (open) menuPanel.scrollIntoView({ behavior: 'smooth', block: 'end' });
+  });
+  languageBtn.addEventListener('click', () => {
+    if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.ttHost) {
+      window.webkit.messageHandlers.ttHost.postMessage({ type: 'languageSettings' });
+      return;
+    }
+    const nextIndex = (LANGUAGE_ORDER.indexOf(currentLanguage) + 1) % LANGUAGE_ORDER.length;
+    applyLanguage(LANGUAGE_ORDER[nextIndex]);
+  });
+
+  // ---------- 背景写真（カメラロール、localStorageで永続化） ----------
+  const BG_STORE = 'tt-bg';
+  // 写真の上にうっすら暗幕を重ねてUIの可読性を確保
+  function applyBgImage(dataURL) {
+    bgLayer.style.backgroundImage =
+      `linear-gradient(rgba(17,17,20,.55), rgba(17,17,20,.55)), url("${dataURL}")`;
+    bgClearBtn.hidden = false;
+  }
+  bgBtn.addEventListener('click', () => bgInput.click());
+  bgInput.addEventListener('change', () => {
+    const f = bgInput.files && bgInput.files[0];
+    if (!f) return;
+    const url = URL.createObjectURL(f);
+    const img = new Image();
+    img.onload = () => {
+      // 端末メモリ/localStorage節約のため最大1280pxへ縮小してJPEG化
+      const maxDim = 1280;
+      const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
+      const w = Math.max(1, Math.round(img.width * scale));
+      const h = Math.max(1, Math.round(img.height * scale));
+      const c = document.createElement('canvas'); c.width = w; c.height = h;
+      c.getContext('2d').drawImage(img, 0, 0, w, h);
+      URL.revokeObjectURL(url);
+      let dataURL = null;
+      try { dataURL = c.toDataURL('image/jpeg', 0.85); } catch (e) {}
+      if (!dataURL) return;
+      applyBgImage(dataURL);
+      try { localStorage.setItem(BG_STORE, dataURL); } catch (e) { /* 容量超過時は今回の表示のみ */ }
+    };
+    img.onerror = () => URL.revokeObjectURL(url);
+    img.src = url;
+  });
+  bgClearBtn.addEventListener('click', () => {
+    bgLayer.style.backgroundImage = '';
+    bgClearBtn.hidden = true;
+    bgInput.value = '';
+    try { localStorage.removeItem(BG_STORE); } catch (e) {}
+  });
+  // 起動時：保存済み背景を復元
+  (function restoreBg() {
+    let saved = null;
+    try { saved = localStorage.getItem(BG_STORE); } catch (e) {}
+    if (saved) applyBgImage(saved);
+  })();
+
+  // ---------- カラーテーマ（主要4色） ----------
+  // 既定値（CSS :root と一致させる）
+  const THEME_DEFAULTS = { '--accent': '#e0a13c', '--bg': '#111114', '--panel': '#1c1c22', '--fg': '#e8e6e0',
+                           '--dim': '#8a8894', '--border': '#34343e' };
+  let accentColor = THEME_DEFAULTS['--accent'];   // 波形キャンバス描画色（毎フレームのgetComputedStyleを避ける）
+  const THEME_STORE = 'tt-theme';
+  const themeInputs = { '--accent': cAccent, '--bg': cBg, '--panel': cPanel, '--fg': cFg,
+                        '--dim': cDim, '--border': cBorder };
+
+  function loadTheme() {
+    try { return JSON.parse(localStorage.getItem(THEME_STORE)) || {}; } catch { return {}; }
+  }
+  function saveTheme(t) {
+    try { localStorage.setItem(THEME_STORE, JSON.stringify(t)); } catch {}
+  }
+  // 1色を適用（CSS変数＋ピッカー表示＋accentはキャンバス用色も更新）
+  function applyVar(name, val) {
+    document.documentElement.style.setProperty(name, val);
+    if (themeInputs[name]) themeInputs[name].value = val;
+    if (name === '--accent') accentColor = val;
+  }
+  // 保存値（無ければ既定）で初期化
+  function initTheme() {
+    const saved = loadTheme();
+    for (const name in THEME_DEFAULTS) applyVar(name, saved[name] || THEME_DEFAULTS[name]);
+  }
+  // ピッカー変更 → 適用＆保存
+  for (const name in themeInputs) {
+    themeInputs[name].addEventListener('input', () => {
+      const val = themeInputs[name].value;
+      applyVar(name, val);
+      const t = loadTheme(); t[name] = val; saveTheme(t);
+    });
+  }
+  themeReset.addEventListener('click', () => {
+    for (const name in THEME_DEFAULTS) {
+      document.documentElement.style.removeProperty(name);
+      applyVar(name, THEME_DEFAULTS[name]);
+    }
+    saveTheme({});
+  });
+  // ランダム配色（要素ごとに明度帯を分け、毎回読める配色になるようにする）
+  function randHex(min, max) {
+    const r = () => Math.floor(min + Math.random() * (max - min + 1));
+    return '#' + [r(), r(), r()].map(v => v.toString(16).padStart(2, '0')).join('');
+  }
+  themeRandom.addEventListener('click', () => {
+    // 30% の確率で「明るい配色」（背景=明・文字=暗）、70% で従来の「暗い配色」。
+    // どちらも背景と文字の明度帯を反転して可読性を確保する。
+    const light = Math.random() < 0.3;
+    const t = light ? {
+      '--bg':     randHex(0xc8, 0xff),  // 背景は明るめ
+      '--panel':  randHex(0xa8, 0xe0),
+      '--border': randHex(0x80, 0xb4),
+      '--dim':    randHex(0x50, 0x88),
+      '--fg':     randHex(0x08, 0x40),  // 文字は暗め
+      '--accent': randHex(0x40, 0xff),  // アクセントは鮮やか
+    } : {
+      '--bg':     randHex(0x08, 0x3a),  // 背景は暗め
+      '--panel':  randHex(0x18, 0x4e),
+      '--border': randHex(0x30, 0x66),
+      '--dim':    randHex(0x6a, 0xa6),
+      '--fg':     randHex(0xc0, 0xff),  // 文字は明るめ
+      '--accent': randHex(0x40, 0xff),  // アクセントは鮮やか
+    };
+    for (const name in t) applyVar(name, t[name]);
+    saveTheme(t);
+  });
+  initTheme();
+
+  // ---------- glow（各色の発光トグル、localStorageで永続化） ----------
+  const GLOW_STORE = 'tt-glow';
+  const glowChks = Array.from(document.querySelectorAll('.glow-chk'));
+  function loadGlow() {
+    try { return JSON.parse(localStorage.getItem(GLOW_STORE)) || {}; } catch (e) { return {}; }
+  }
+  function saveGlow(g) {
+    try { localStorage.setItem(GLOW_STORE, JSON.stringify(g)); } catch (e) {}
+  }
+  function applyGlow(tok, on) { document.documentElement.classList.toggle('glow-' + tok, on); }
+  glowChks.forEach(chk => {
+    chk.addEventListener('change', () => {
+      const tok = chk.dataset.tok;
+      applyGlow(tok, chk.checked);
+      const g = loadGlow(); g[tok] = chk.checked; saveGlow(g);
+    });
+  });
+  (function initGlow() {
+    const g = loadGlow();
+    glowChks.forEach(chk => { const on = !!g[chk.dataset.tok]; chk.checked = on; applyGlow(chk.dataset.tok, on); });
+  })();
+
+  // ---------- ピッチLOCK トグル ----------
+  lockBtn.addEventListener('click', () => {
+    lockEnabled = !lockEnabled;
+    lockBtn.classList.toggle('active', lockEnabled);
+    if (!lockEnabled) { locked = false; lockSteadySince = 0; }
+  });
+
+  simSlider.addEventListener('input', () => {
+    simValue.textContent = Number(simSlider.value).toFixed(1) + ' RPM';
+  });
+  simZero.addEventListener('click', () => {
+    simSlider.value = 0;
+    simValue.textContent = '0.0 RPM';
+  });
+
+  // ---------- 表示切替（レコード ⇄ 波形）＋ 波形のピンチ横ズーム ----------
+  displayBtn.addEventListener('click', () => {
+    displayMode = (displayMode === 'disc') ? 'wave' : 'disc';
+    discWrap.classList.toggle('mode-wave', displayMode === 'wave');
+    displayBtn.textContent = (displayMode === 'disc') ? text('waveform') : text('disc');
+    if (displayMode === 'wave') sizeWaveCanvas();
+  });
+  window.addEventListener('resize', () => { if (displayMode === 'wave') sizeWaveCanvas(); });
+
+  // ピンチ（iOS gesture イベント）で横ズーム。マウスホイールでも可（デスクトップ確認用）。
+  let zoomBase = zoomSec;
+  let gestureAnchorX = 0, gestureAnchorTime = 0;
+  const wavePointers = new Map();             // pointerId -> { x, y }
+  let pinching = false, pinchStartDist = 1, pinchStartZoom = zoomSec, pinchAnchorTime = 0;
+  // 最大ズームアウトは曲全体が横幅に収まる長さ（曲の長さ）まで
+  const maxZoomSec = () => (audioBuffer && audioBuffer.duration > 1) ? audioBuffer.duration : 30;
+  const clampZoomSec = (v) => Math.max(0.5, Math.min(maxZoomSec(), v));
+  function waveClientX(e, fallback) {
+    if (Number.isFinite(e.clientX)) return e.clientX;
+    const rect = waveCanvas.getBoundingClientRect();
+    return Number.isFinite(fallback) ? fallback : rect.left + rect.width * 0.5;
+  }
+  function waveTimeAtClientX(clientX, span) {
+    if (!engine || !audioBuffer) return 0;
+    const rect = waveCanvas.getBoundingClientRect();
+    const x = Math.max(0, Math.min(rect.width, clientX - rect.left));
+    return engine.getPosition() * audioBuffer.duration +
+      (x - rect.width * 0.5) * ((span || zoomSec) / Math.max(1, rect.width));
+  }
+  function keepWaveTimeAtClientX(targetTime, clientX) {
+    if (!engine || !audioBuffer) return;
+    const rect = waveCanvas.getBoundingClientRect();
+    const x = Math.max(0, Math.min(rect.width, clientX - rect.left));
+    const centerTime = targetTime - (x - rect.width * 0.5) * (zoomSec / Math.max(1, rect.width));
+    const pos = Math.max(0, Math.min(0.999999, centerTime / audioBuffer.duration));
+    engine.setPosition(pos);
+  }
+  function wavePinchSnapshot() {
+    const points = Array.from(wavePointers.values());
+    if (points.length < 2) return null;
+    const a = points[0], b = points[1];
+    const dx = a.x - b.x, dy = a.y - b.y;
+    return { centerX: (a.x + b.x) * 0.5, distance: Math.max(1, Math.hypot(dx, dy)) };
+  }
+  function startWavePinch() {
+    const snap = wavePinchSnapshot();
+    if (!snap) return;
+    scrubbing = false; pinching = true;
+    pinchStartDist = snap.distance;
+    pinchStartZoom = zoomSec;
+    pinchAnchorTime = waveTimeAtClientX(snap.centerX, zoomSec);
+  }
+  function updateWavePinch() {
+    const snap = wavePinchSnapshot();
+    if (!snap) return;
+    const scale = Math.max(0.05, snap.distance / pinchStartDist);
+    zoomSec = clampZoomSec(pinchStartZoom / scale);
+    keepWaveTimeAtClientX(pinchAnchorTime, snap.centerX);
+  }
+  waveCanvas.addEventListener('gesturestart', (e) => {
+    if (displayMode !== 'wave') return;
+    e.preventDefault();
+    scrubbing = false; pinching = true; zoomBase = zoomSec;
+    gestureAnchorX = waveClientX(e);
+    gestureAnchorTime = waveTimeAtClientX(gestureAnchorX, zoomSec);
+  }, { passive: false });
+  waveCanvas.addEventListener('gesturechange', (e) => {
+    if (displayMode !== 'wave') return;
+    e.preventDefault();
+    if (wavePointers.size >= 2) return;       // PointerEvents 側で処理中
+    zoomSec = clampZoomSec(zoomBase / Math.max(0.05, e.scale || 1));
+    keepWaveTimeAtClientX(gestureAnchorTime, waveClientX(e, gestureAnchorX));
+  }, { passive: false });
+  waveCanvas.addEventListener('gestureend', (e) => {
+    if (displayMode !== 'wave') return;
+    e.preventDefault();
+    if (wavePointers.size === 0) pinching = false;
+  }, { passive: false });
+  waveCanvas.addEventListener('wheel', (e) => {
+    if (displayMode !== 'wave') return;
+    e.preventDefault();
+    const anchorTime = waveTimeAtClientX(e.clientX, zoomSec);
+    zoomSec = clampZoomSec(zoomSec * (e.deltaY > 0 ? 1.08 : 0.92));
+    keepWaveTimeAtClientX(anchorTime, e.clientX);
+  }, { passive: false });
+
+  // ---------- 波形をドラッグしてスクラブ（再生位置を相対移動） ----------
+  waveCanvas.addEventListener('pointerdown', (e) => {
+    if (displayMode !== 'wave' || !engine || !audioBuffer) return;
+    e.preventDefault();
+    wavePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    try { waveCanvas.setPointerCapture(e.pointerId); } catch (_) {}
+    if (wavePointers.size >= 2) { startWavePinch(); return; }
+    if (!pinching) { scrubbing = true; scrubLastX = e.clientX; }
+  }, { passive: false });
+  waveCanvas.addEventListener('pointermove', (e) => {
+    if (wavePointers.has(e.pointerId)) {
+      e.preventDefault();
+      wavePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    }
+    if (wavePointers.size >= 2 || pinching) {
+      if (!pinching) startWavePinch();
+      updateWavePinch();
+      return;
+    }
+    if (!scrubbing) return;
+    const rect = waveCanvas.getBoundingClientRect();
+    const secPerPxCss = zoomSec / Math.max(1, rect.width);
+    const dx = e.clientX - scrubLastX; scrubLastX = e.clientX;
+    let pos = engine.getPosition() - (dx * secPerPxCss) / audioBuffer.duration; // 右ドラッグ→過去へ
+    pos = Math.max(0, Math.min(0.999999, pos));
+    engine.setPosition(pos);
+  }, { passive: false });
+  const waveScrubEnd = (e) => {
+    wavePointers.delete(e.pointerId);
+    if (wavePointers.size === 0) pinching = false;
+    scrubbing = false;
+    try { waveCanvas.releasePointerCapture(e.pointerId); } catch (_) {}
+  };
+  waveCanvas.addEventListener('pointerup', waveScrubEnd);
+  waveCanvas.addEventListener('pointercancel', waveScrubEnd);
+
+  // ---------- 回転方向の反転（端末によって符号が異なる場合の補正） ----------
+  dirBtn.addEventListener('click', () => {
+    dirSign = -dirSign;
+    dirBtn.textContent = dirSign === -1 ? text('rotationCw') : text('rotationCcw');
+  });
+
+  // ---------- 再生位置バーのスライド→シーク（ローカル） ----------
+  // バーをタップ/ドラッグした横位置へ頭出し（スライドで連続スクラブ）。
+  const progressBar = progressFill.parentElement;
+  progressBar.style.touchAction = 'none';   // ドラッグ中のスクロールを抑止
+  function seekToClientX(clientX) {
+    if (!engine) return;
+    const rect = progressBar.getBoundingClientRect();
+    if (rect.width <= 0) return;
+    let position = (clientX - rect.left) / rect.width;
+    position = Math.max(0, Math.min(0.999999, position));
+    engine.setPosition(position);
+    progressFill.style.width = (position * 100).toFixed(2) + '%';
+  }
+  progressBar.addEventListener('pointerdown', (e) => {
+    seeking = true;
+    try { progressBar.setPointerCapture(e.pointerId); } catch (_) {}
+    seekToClientX(e.clientX);
+  });
+  progressBar.addEventListener('pointermove', (e) => { if (seeking) seekToClientX(e.clientX); });
+  const endSeek = (e) => { seeking = false; try { progressBar.releasePointerCapture(e.pointerId); } catch (_) {} };
+  progressBar.addEventListener('pointerup', endSeek);
+  progressBar.addEventListener('pointercancel', endSeek);
+
+  // ---------- テレメトリ送信（A案：WebSocketでセンサー値を外部PCへ） ----------
+  // 接続先は URLパラメータ ?send=ws://host:port か localStorage('tt_send_url')、
+  // または window.__tt.send(url) で指定。未設定なら何もしない（送信コスト無し）。
+  const Telemetry = (() => {
+    let ws = null, url = '', lastSent = 0;
+    const MIN_INTERVAL = 1000 / 30; // 送信は30Hzに間引き（tickは約60Hz）
+
+    function connect(u) {
+      disconnect();
+      url = u || '';
+      if (!url) return;
+      try { localStorage.setItem('tt_send_url', url); } catch (e) { /* 継続 */ }
+      try {
+        ws = new WebSocket(url);
+        ws.addEventListener('open',  () => { setStatusTelemetry(url); });
+        ws.addEventListener('close', () => { ws = null; });
+        ws.addEventListener('error', () => { showError(text('telemetryConnectFailed') + ': ' + url); });
+      } catch (e) { showError(text('telemetryInvalid') + ': ' + url); }
+    }
+    function disconnect() {
+      if (ws) { try { ws.close(); } catch (e) { /* 継続 */ } ws = null; }
+    }
+    function push(speed, rpm, dps, pos) {
+      if (!ws || ws.readyState !== 1) return;        // 1 = OPEN
+      const now = performance.now();
+      if (now - lastSent < MIN_INTERVAL) return;
+      lastSent = now;
+      try {
+        ws.send(JSON.stringify({
+          t: Date.now(),
+          speed: +speed.toFixed(4),  // 再生レート倍率（1.0=原速, 負=逆回転）
+          rpm:   +rpm.toFixed(2),
+          dps:   +dps.toFixed(3),    // 平滑化済み角速度
+          pos:   +pos.toFixed(4)     // 再生位置 0..1
+        }));
+      } catch (e) { /* 送信失敗は無視して次フレームへ */ }
+    }
+    // 起動時の自動接続（?send= 優先、無ければ前回保存値）
+    const params = new URLSearchParams(location.search);
+    let auto = params.get('send');
+    if (!auto) { try { auto = localStorage.getItem('tt_send_url') || ''; } catch (e) { auto = ''; } }
+    if (auto) connect(auto);
+
+    return { connect, disconnect, push, getUrl: () => url };
+  })();
+
+  // ネイティブホスト（Swift）への送信ブリッジ。ネイティブ実行時のみ有効。
+  // tick() で算出した最終 speed/dps を Swift へ渡し、MIDI 生成に使う（音と完全一致）。
+  const hostBridge = (window.webkit && window.webkit.messageHandlers &&
+                      window.webkit.messageHandlers.ttHost) || null;
+  let lastHostPost = 0;
+
+  // ---------- 波形表示（右→左に流れる。ピンチで横ズーム） ----------
+  function buildWaveform(buf) {
+    const ENV_HZ = 600;                       // エンベロープ解像度 [points/sec]
+    const ch0 = buf.getChannelData(0);
+    const ch1 = buf.numberOfChannels > 1 ? buf.getChannelData(1) : null;
+    const total = Math.max(1, Math.ceil(buf.duration * ENV_HZ));
+    const win = Math.max(1, Math.floor(buf.length / total));
+    const data = new Float32Array(total);
+    let max = 0;
+    for (let i = 0; i < total; i++) {
+      const start = i * win, end = Math.min(buf.length, start + win);
+      let sum = 0, n = 0;
+      for (let j = start; j < end; j++) {
+        const v = ch1 ? (ch0[j] + ch1[j]) * 0.5 : ch0[j];   // モノラル化
+        sum += v * v; n++;
+      }
+      const rms = n ? Math.sqrt(sum / n) : 0;               // RMS（瞬間ピークを平滑化し縦線を出さない）
+      data[i] = rms;
+      if (rms > max) max = rms;
+    }
+    if (max > 0) { const inv = 1 / max; for (let i = 0; i < total; i++) data[i] *= inv; }  // 正規化
+    waveData = data; waveRate = ENV_HZ;
+  }
+
+  function sizeWaveCanvas() {
+    const dpr = window.devicePixelRatio || 1;
+    const rect = waveCanvas.getBoundingClientRect();
+    waveCanvas.width = Math.max(1, Math.round(rect.width * dpr));
+    waveCanvas.height = Math.max(1, Math.round(rect.height * dpr));
+  }
+
+  function drawWaveform(posFrac) {
+    const w = waveCanvas.width, h = waveCanvas.height;
+    waveCtx.clearRect(0, 0, w, h);
+    if (!waveData || !audioBuffer) return;
+    const dpr = window.devicePixelRatio || 1;
+    const stride = Math.max(1, Math.round(dpr));
+    const dur = audioBuffer.duration;
+    const tNow = posFrac * dur;
+    const secPerPx = zoomSec / w;             // 画面幅 = zoomSec 秒
+    const playX = w * 0.5;                    // 再生ヘッドは中央固定
+    const mid = h * 0.5, scale = h * 0.46;
+    waveCtx.fillStyle = accentColor;          // テーマのアクセント色（cAccentで更新）
+    for (let x = 0; x < w; x += stride) {
+      // この列が占める時間範囲 [tA,tB) のピークを描く（1点だけ拾うとちらつくため）。
+      // x>中央=未来(右) → 再生で左へ流れる。
+      const tA = tNow + (x - playX) * secPerPx;
+      const tB = tA + stride * secPerPx;
+      let lo = tA < tB ? tA : tB, hi = tA < tB ? tB : tA;
+      if (hi < 0 || lo > dur) continue;
+      if (lo < 0) lo = 0;
+      if (hi > dur) hi = dur;
+      const iEnd = (hi * waveRate) | 0;
+      let sum = 0, cnt = 0;
+      for (let i = (lo * waveRate) | 0; i <= iEnd; i++) { sum += waveData[i]; cnt++; }
+      const amp = cnt ? sum / cnt : 0;   // 列内は平均（ピークだと頭打ちの縦線が出るため）
+      const bh = amp * scale;
+      waveCtx.fillRect(x, mid - bh, stride, bh * 2 || 1);
+    }
+    waveCtx.fillStyle = 'rgba(255,255,255,0.85)';   // 再生ヘッド線（中央）
+    waveCtx.fillRect(playX - dpr, 0, 2 * dpr, h);
+    if (cuePos !== null) {                          // CUEマーカー（シアン）
+      const cueX = playX + (cuePos * dur - tNow) / secPerPx;
+      if (cueX >= 0 && cueX <= w) {
+        waveCtx.fillStyle = '#3ad1c8';
+        waveCtx.fillRect(cueX - dpr, 0, 2 * dpr, h);
+      }
+    }
+  }
+
+  // ---------- メインループ：センサー値→速度→エンジン・UI ----------
+  function tick(now) {
+    const dt = lastTime ? Math.min((now - lastTime) / 1000, 0.1) : 0;
+    lastTime = now;
+
+    // 角速度を決定（SIM優先、デッドゾーン適用）。
+    // 33⅓=200deg/s, 45=270deg/s を基準に speed=実角速度/基準 で算出（=1.0で原速）。
+    let speed;
+    if (simMode) {
+      const dps = Number(simSlider.value) * 6; // RPM → deg/s
+      speed = dps / BASE_DPS[baseKey];
+    } else {
+      const dps = Math.abs(emaDps) < DEADZONE_DPS ? 0 : emaDps * dirSign;
+      speed = dps / BASE_DPS[baseKey];
+    }
+    if (!started || scrubbing || pinching) {  // スタンバイ中/スクラブ・ピンチ中は速度0・ロックリセット
+      speed = 0; locked = false; lockSteadySince = 0; speedHist.length = 0;
+    } else if (!simMode) {
+      speed = applyLock(speed, now);          // センサー時のみピッチロック
+    }
+    // 表示用RPM・盤面用角速度は速度から逆算（キャリブレーション値に依らず正しい見た目になる）
+    const dispDps = speed * BASE_DPS[baseKey];
+    const rpm = dispDps / 6;
+
+    if (engine) engine.setRate(speed);
+    lastSpeed = speed;
+
+    // 表示：レコード回転 or 波形スクロール（右→左）
+    if (displayMode === 'wave') {
+      drawWaveform((engine && audioBuffer) ? engine.getPosition() : 0);
+    } else {
+      discAngle = (discAngle + dispDps * dt) % 360;   // 盤面を実測角速度で回す
+      disc.style.transform = 'rotate(' + discAngle + 'deg)';
+    }
+
+    // 表示更新
+    rpmValue.textContent = rpm.toFixed(1);
+    if (rateValue) rateValue.textContent = speed.toFixed(2) + (locked ? '🔒' : '');
+    let pos = 0;
+    if (engine && audioBuffer) {
+      pos = engine.getPosition();
+      if (!seeking && !scrubbing) progressFill.style.width = (pos * 100).toFixed(2) + '%';  // ドラッグ中は上書きしない
+      timeCur.textContent = fmtTime(pos * audioBuffer.duration);
+    }
+
+    // テレメトリ送信フック：speed/rpm/emaDps/再生位置を外部へ（内部で30Hzに間引き）
+    Telemetry.push(speed, rpm, emaDps, pos);
+
+    // ネイティブMIDI用：最終 speed/dps を Swift へ（30Hzに間引き）
+    if (hostBridge && now - lastHostPost >= 1000 / 30) {
+      lastHostPost = now;
+      hostBridge.postMessage({ type: 'tick', speed: +speed.toFixed(4),
+        dps: +dispDps.toFixed(3), rpm: +rpm.toFixed(2) });
+    }
+
+    // 水平警告（センサー使用中のみ）
+    warnEl.classList.toggle('show', started && sensorActive && !simMode && !levelOK);
+
+    // devicemotion 受信レート（1秒ごとに集計）
+    if (!rateWindowStart) rateWindowStart = now;
+    if (now - rateWindowStart >= 1000) {
+      motionRate = motionCount * 1000 / (now - rateWindowStart);
+      motionCount = 0;
+      rateWindowStart = now;
+    }
+
+    // DEBUGパネル更新
+    if (debugMode) {
+      dbgRR.textContent = 'rr α/β/γ: ' + lastRR.a.toFixed(3) + ' / ' +
+        lastRR.b.toFixed(3) + ' / ' + lastRR.g.toFixed(3);
+      dbgAcc.textContent = 'g x/y/z: ' + lastAcc.x.toFixed(2) + ' / ' +
+        lastAcc.y.toFixed(2) + ' / ' + lastAcc.z.toFixed(2);
+      dbgMisc.textContent = 'ema: ' + emaDps.toFixed(3) + ' / int: ' +
+        lastInterval.toFixed(1) + 'ms / ' + motionRate.toFixed(0) + ' ev/s';
+    }
+
+    requestAnimationFrame(tick);
+  }
+  requestAnimationFrame(tick);
+
+  // ---------- 検証用デバッグフック（最小限） ----------
+  window.__tt = {
+    getEma: () => emaDps,
+    getSpeed: () => lastSpeed,
+    getRef: () => BASE_DPS[baseKey],
+    // テレメトリ制御（A案）: __tt.send('ws://host:port') で送信開始、stopSend() で停止
+    send: (url) => Telemetry.connect(url),
+    stopSend: () => Telemetry.disconnect(),
+    sendUrl: () => Telemetry.getUrl(),
+    // 検証用：生角速度[deg/s]を1フレーム分処理し、出力を返す（rawDps, dtMs）
+    simFrame: (rawDps, dtMs) => {
+      filterDps(+rawDps || 0, (dtMs || 16.6) / 1000);
+      const d = Math.abs(emaDps) < DEADZONE_DPS ? 0 : emaDps * dirSign;
+      const live = d / BASE_DPS[baseKey];
+      window.__simNow = (window.__simNow || 0) + (dtMs || 16.6);
+      const out = applyLock(live, window.__simNow);
+      return { ema: +emaDps.toFixed(4), live: +live.toFixed(4), out: +out.toFixed(4), locked };
+    },
+    isLocked: () => locked,
+    workletError: () => window.__ttWorkletError || null
+  };
+
+  // ---------- ネイティブ（Swift WKWebView）連携フック（フェーズ2） ----------
+  // Swift側の CoreMotion から「生の角速度[deg/s]」を注入する。Web の onMotion と
+  // 同じく EMA に通すだけ。符号(dirSign)・デッドゾーン・基準(33⅓/45) は Web 側の
+  // 既存ロジック/ボタンがそのまま担当する（＝Web版の操作・見た目をそのまま使える）。
+  window.__ttNative = {
+    setRaw: (v) => { filterDps(+v || 0); sensorActive = true; levelOK = true; },
+    setLanguage: (language) => { applyLanguage(String(language || 'ja')); },
+    start: () => { initAudio().catch((e) => showError(text('startFailed') + ': ' + (e.message || e))); },
+    error: (msg) => showError(String(msg || '')),
+    // Swiftが選んだ音源(base64)を読み込む（Files/ミュージック共通）
+    loadAudioBase64: async (b64, name) => {
+      try {
+        const bin = atob(b64);
+        const bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        await loadAudioArrayBuffer(bytes.buffer, name || text('loadedDefault'));
+      } catch (e) {
+        showError(text('nativeLoadFailed') + ': ' + ((e && e.message) || e));
+      }
+    }
+  };
+
+  // ネイティブ実行時：ファイル選択ボタンはOSダイアログを開かず Swift にピッカー要求を送る
+  // （Swift側で「ファイルから / ミュージックから」を選ばせる）
+  if (window.__isNativeHost) {
+    const fileBtn = document.querySelector('.file-btn');
+    if (fileBtn) {
+      fileBtn.addEventListener('click', (e) => {
+        e.preventDefault();
+        if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.ttHost) {
+          window.webkit.messageHandlers.ttHost.postMessage({ type: 'pickAudio' });
+        }
+      }, true);
+    }
+  }
+})();
+</script>
+</body>
+</html>
